@@ -28,6 +28,7 @@ pub(crate) enum VersionFile {
     Xcode(String),
     Gradle(String),
     Pubspec,
+    TauriAndroid,
     Expo { android: bool },
 }
 
@@ -36,6 +37,7 @@ impl VersionFile {
         match self {
             Self::Xcode(path) | Self::Gradle(path) => path,
             Self::Pubspec => "pubspec.yaml",
+            Self::TauriAndroid => "native/tauri.conf.json",
             Self::Expo { .. } => "app.json",
         }
     }
@@ -45,6 +47,9 @@ impl VersionFile {
             Self::Xcode(_) => buildbridge_machines::xcode_project_version(contents),
             Self::Gradle(_) => buildbridge_machines::gradle_project_version(contents),
             Self::Pubspec => buildbridge_machines::pubspec_project_version(contents),
+            Self::TauriAndroid => serde_json::from_str(contents)
+                .ok()
+                .and_then(|config| buildbridge_machines::tauri_android_project_version(&config)),
             Self::Expo { android } => serde_json::from_str(contents)
                 .ok()
                 .and_then(|config| buildbridge_machines::expo_project_version(&config, *android)),
@@ -56,6 +61,9 @@ impl VersionFile {
             Self::Xcode(_) => buildbridge_machines::set_xcode_project_version(contents, version),
             Self::Gradle(_) => buildbridge_machines::set_gradle_project_version(contents, version),
             Self::Pubspec => buildbridge_machines::set_pubspec_project_version(contents, version),
+            Self::TauriAndroid => {
+                buildbridge_machines::set_tauri_android_project_version(contents, version)
+            }
             Self::Expo { android } => {
                 buildbridge_machines::set_expo_project_version(contents, version, *android)
             }
@@ -81,6 +89,9 @@ pub(crate) fn apple_version_file(local_path: &str, layout: &ProjectLayout) -> Ve
 pub(crate) fn android_version_file(local_path: &str, layout: &ProjectLayout) -> VersionFile {
     if layout.kind == ProjectKind::Flutter {
         return VersionFile::Pubspec;
+    }
+    if layout.kind == ProjectKind::LaraNative {
+        return VersionFile::TauriAndroid;
     }
     let script = layout
         .android

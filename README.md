@@ -52,7 +52,7 @@ Local builds need no buildbridge account or server. Sign in to Apple directly in
 
 ## Supported projects
 
-Bring a **Capacitor, Cordova, React Native, Expo, Flutter, or NativePHP** app, or a native **Xcode or Gradle** project. buildbridge detects the project type from your folder and shows the available schemes or application modules.
+Bring a **Capacitor, Cordova, React Native, Expo, Flutter, NativePHP, or LaraNative** app, or a native **Xcode or Gradle** project. buildbridge detects the project type from your folder and shows the available schemes or application modules.
 
 | Project | Before your first build |
 | :-- | :-- |
@@ -60,6 +60,7 @@ Bring a **Capacitor, Cordova, React Native, Expo, Flutter, or NativePHP** app, o
 | Expo | Native projects can be generated in the build environment with `expo prebuild`. |
 | Flutter | Include the platform folders. buildbridge installs a pinned Flutter SDK on first use. |
 | NativePHP | Run `php artisan native:install` locally first. buildbridge builds the generated projects in `nativephp/`. |
+| LaraNative | Approve the app folder with its Cargo workspace and generated Tauri projects in `native/gen`. Install Rust and cargo-tauri 2.13+ on the builder, plus the Android NDK for Android builds. |
 | Native Xcode or Gradle | Include an application target or module. Android uses your Gradle wrapper when present, or a pinned Gradle installation otherwise. |
 
 JavaScript dependencies use the package manager selected by your project's lockfile: pnpm, npm, Yarn, or Bun. CocoaPods runs for iOS projects that use it.

@@ -37,6 +37,8 @@ pub enum ProjectKind {
     /// A Laravel application bundled with a statically compiled PHP inside a Swift or Kotlin
     /// shell, which `php artisan native:install` writes into `nativephp/`.
     NativePhp,
+    /// Laravel Rust inside LaraNative's generated Tauri mobile projects.
+    LaraNative,
     /// An Xcode or Gradle project with nothing in front of it.
     Native,
 }
@@ -1292,6 +1294,33 @@ mod tests {
         assert!(android.wrapper);
         assert_eq!(android.task("assembleDebug"), ":app:assembleDebug");
         assert_eq!(android.module_relative(), "android/app");
+    }
+
+    #[test]
+    fn a_laranative_project_uses_the_generated_tauri_shells() {
+        let fixture = Fixture::new();
+        fixture.write("Cargo.toml", "[package]\nname = \"my-app\"\n");
+        fixture.write(
+            "native/Cargo.toml",
+            "[dependencies]\nlaranative-runtime = \"0.1\"\n",
+        );
+        fixture.write("native/tauri.conf.json", "{}");
+        fixture.write(
+            "package.json",
+            r#"{"name":"my-app","scripts":{"build":"vite build"}}"#,
+        );
+        fixture.write("package-lock.json", "{}");
+        xcode_project(&fixture, "native/gen/apple", "App", true);
+        gradle_project(&fixture, "native/gen/android", &[("app", true)]);
+
+        let layout = detect_project(&fixture.0, ProjectChoices::default()).unwrap();
+        assert_eq!(layout.kind, ProjectKind::LaraNative);
+        assert_eq!(layout.package_manager, Some(PackageManager::Npm));
+        assert_eq!(
+            layout.ios.unwrap().project,
+            "native/gen/apple/App.xcodeproj"
+        );
+        assert_eq!(layout.android.unwrap().root, "native/gen/android");
     }
 
     #[test]

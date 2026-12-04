@@ -3,4 +3,4 @@
 /**
  * The framework in front of the native projects, if any.
  */
-export type ProjectKind = "capacitor" | "cordova" | "react-native" | "expo" | "flutter" | "native-php" | "native";
+export type ProjectKind = "capacitor" | "cordova" | "react-native" | "expo" | "flutter" | "native-php" | "lara-native" | "native";

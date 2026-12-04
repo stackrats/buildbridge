@@ -10,6 +10,7 @@ export const projectKindLabel: Record<ProjectKind, string> = {
     expo: 'Expo',
     flutter: 'Flutter',
     'native-php': 'NativePHP',
+    'lara-native': 'LaraNative',
     native: 'Native',
 };
 
@@ -27,6 +28,8 @@ export function describeProjectKind(layout: ProjectLayout): string {
             return `${kind} · Dart compiled by the Flutter tool`;
         case 'native-php':
             return `${kind} · a Laravel application inside a native shell`;
+        case 'lara-native':
+            return `${kind} · a Laravel Rust application inside a Tauri shell`;
         default:
             return layout.ios && layout.android
                 ? 'Native Xcode and Gradle projects'
@@ -38,7 +41,9 @@ export function describeProjectKind(layout: ProjectLayout): string {
 
 /** Whether choosing an environment for a build means rebuilding web assets with it. */
 export function hasWebAssets(layout: ProjectLayout | null | undefined): boolean {
-    return layout?.kind === 'capacitor' || layout?.kind === 'cordova';
+    return (
+        layout?.kind === 'capacitor' || layout?.kind === 'cordova' || layout?.kind === 'lara-native'
+    );
 }
 
 /** The iOS side's one-line description: what Xcode opens and which scheme it builds. */

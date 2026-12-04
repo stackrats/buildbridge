@@ -743,6 +743,8 @@ fn set_container_project_version(
 ) -> Result<(), ProviderError> {
     let (relative, label): (String, &str) = if layout.kind == ProjectKind::Flutter {
         ("pubspec.yaml".to_string(), "pubspec")
+    } else if layout.kind == ProjectKind::LaraNative {
+        ("native/tauri.conf.json".to_string(), "Tauri configuration")
     } else {
         (android_script_relative(layout), "app module Gradle script")
     };
@@ -764,6 +766,8 @@ fn set_container_project_version(
     })?;
     let rewritten = if layout.kind == ProjectKind::Flutter {
         set_pubspec_project_version(&contents, version)
+    } else if layout.kind == ProjectKind::LaraNative {
+        set_tauri_android_project_version(&contents, version)
     } else {
         set_gradle_project_version(&contents, version)
     }
@@ -1387,17 +1391,21 @@ where
     } = &toolchain;
     let prepare_project =
         android_prepare_script(layout, workspace, &toolchain.recipe_tools(), version, false);
-    let gradle_dir = shell_single_quote(&android_gradle_dir(layout, workspace));
     let build_dir = android_build_dir(layout, workspace);
     let build_dir_argument = shell_single_quote(&build_dir);
-    let gradle_program = android_gradle_program(&toolchain, layout);
-    let debug_gradle = android_gradle_command(
-        layout,
-        &gradle_program,
-        &android_task(layout, "assembleDebug"),
-        allow_http,
-        live_reload_url.is_some(),
-    );
+    let build_command = if layout.kind == ProjectKind::LaraNative {
+        crate::recipes::laranative_android_build(workspace, true, false)
+    } else {
+        let gradle_dir = shell_single_quote(&android_gradle_dir(layout, workspace));
+        let debug_gradle = android_gradle_command(
+            layout,
+            &android_gradle_program(&toolchain, layout),
+            &android_task(layout, "assembleDebug"),
+            allow_http,
+            live_reload_url.is_some(),
+        );
+        format!("cd {gradle_dir}\n{debug_gradle}")
+    };
     let body = format!(
         r#"phase() {{ /usr/bin/printf '__BUILDBRIDGE_PHASE__:%s\n' "$1"; }}
 readonly BUILDBRIDGE_LIVE_RELOAD_URL BUILDBRIDGE_LIVE_RELOAD_MODULE
@@ -1414,8 +1422,9 @@ phase preparing_tools
 
 {prepare_project}
 phase building
-{jdk}cd {gradle_dir}
-{debug_gradle}
+{jdk}(
+{build_command}
+)
 
 phase inspecting
 apk=$(/usr/bin/find {build_dir_argument}/outputs/apk -type f -name '*.apk' -path '*debug*' 2>/dev/null | /usr/bin/sort | /usr/bin/head -n 1)
@@ -1959,28 +1968,33 @@ where
     // kind; dependencies are already installed by the debug build this release follows.
     let prepare_project =
         android_prepare_script(layout, workspace, &toolchain.recipe_tools(), version, true);
-    let gradle_dir = shell_single_quote(&android_gradle_dir(layout, workspace));
     let build_dir = shell_single_quote(&android_build_dir(layout, workspace));
     let key_alias = shell_single_quote(&signing.key_alias);
     let build_aab = if outputs.includes_aab() { "1" } else { "0" };
     // A release APK remains an internal inspection artifact for AAB-only builds: aapt2
     // reads its effective application ID/version, and apksigner proves its signing key.
-    let gradle_tasks = if outputs.includes_aab() {
-        format!(
-            "{} {}",
-            android_task(layout, "bundleRelease"),
-            android_task(layout, "assembleRelease")
-        )
+    let build_command = if layout.kind == ProjectKind::LaraNative {
+        crate::recipes::laranative_android_build(workspace, false, outputs.includes_aab())
     } else {
-        android_task(layout, "assembleRelease")
+        let tasks = if outputs.includes_aab() {
+            format!(
+                "{} {}",
+                android_task(layout, "bundleRelease"),
+                android_task(layout, "assembleRelease")
+            )
+        } else {
+            android_task(layout, "assembleRelease")
+        };
+        let gradle_dir = shell_single_quote(&android_gradle_dir(layout, workspace));
+        let gradle_command = android_gradle_command(
+            layout,
+            &android_gradle_program(&toolchain, layout),
+            &tasks,
+            false,
+            false,
+        );
+        format!("cd {gradle_dir}\n{gradle_command}")
     };
-    let gradle_command = android_gradle_command(
-        layout,
-        &android_gradle_program(&toolchain, layout),
-        &gradle_tasks,
-        false,
-        false,
-    );
     let body = format!(
         r#"phase() {{ /usr/bin/printf '__BUILDBRIDGE_PHASE__:%s\n' "$1"; }}
 phase preparing
@@ -1999,8 +2013,9 @@ key_pass="{signing_dir}/key.pass"
 "{JAVA_HOME}/bin/keytool" -list -keystore "$keystore" -storepass:file "$store_pass" -alias {key_alias} > /dev/null
 {prepare_project}{rebuild_web_assets}
 phase bundling
-{jdk}cd {gradle_dir}
-{gradle_command}
+{jdk}(
+{build_command}
+)
 
 phase signing
 staging="{staging}"

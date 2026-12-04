@@ -205,9 +205,14 @@ pub(crate) fn extraction_checks(layout: &ProjectLayout, staging: &str) -> String
 
 /// Sources the environment a sync or a rebuild wrote, so a build reads it, as shell to put in
 /// front of a command.
-pub(crate) fn guest_env_source(workspace_root: &str) -> String {
+pub(crate) fn guest_env_source(workspace_root: &str, layout: &ProjectLayout) -> String {
     let env = shell_single_quote(&format!("{workspace_root}/.buildbridge/env.sh"));
-    format!("if /bin/test -f {env}; then . {env}; fi; ")
+    let rust_path = if layout.kind == ProjectKind::LaraNative {
+        r#"export PATH="$HOME/.cargo/bin:$PATH"; "#
+    } else {
+        ""
+    };
+    format!("if /bin/test -f {env}; then . {env}; fi; {rust_path}")
 }
 
 pub(crate) fn validate_guest_operation(
@@ -237,6 +242,7 @@ pub(crate) fn validate_guest_operation(
 #[derive(Debug, Clone, Default)]
 pub struct SnapshotExclusions {
     prefixes: Vec<String>,
+    keep_native_dist: bool,
 }
 
 impl SnapshotExclusions {
@@ -253,7 +259,24 @@ impl SnapshotExclusions {
         if layout.kind == ProjectKind::Flutter {
             prefixes.push("build".to_string());
         }
-        let mut exclusions = Self::default();
+        let keep_native_dist = layout.kind == ProjectKind::LaraNative;
+        if keep_native_dist {
+            prefixes.push("target".to_string());
+            prefixes.push("native/target".to_string());
+            prefixes.push("native/gen/android/.tauri".to_string());
+            prefixes.push("native/gen/apple/.tauri".to_string());
+            prefixes.push("native/gen/apple/Externals".to_string());
+            if let Some(android) = &layout.android {
+                prefixes.push(join_relative(
+                    &android.module_relative(),
+                    "src/main/jniLibs",
+                ));
+            }
+        }
+        let mut exclusions = Self {
+            prefixes: Vec::new(),
+            keep_native_dist,
+        };
         for prefix in prefixes {
             exclusions.add(prefix);
         }
@@ -305,7 +328,12 @@ pub(crate) fn inspect_snapshot_tree(
             if snapshot_path_excluded(relative, exclusions) {
                 continue;
             }
-            if path.is_dir() && gradle_output_directory(root, relative) {
+            if path.is_dir()
+                && (gradle_output_directory(root, relative)
+                    || (exclusions.keep_native_dist
+                        && relative.file_name() == Some(std::ffi::OsStr::new("dist"))
+                        && relative != Path::new("native/dist")))
+            {
                 exclusions.add(relative.to_string_lossy().replace('\\', "/"));
                 continue;
             }
@@ -380,10 +408,10 @@ pub(crate) fn snapshot_path_excluded(relative: &Path, exclusions: &SnapshotExclu
     }
 
     let excluded_directory = relative.components().any(|component| {
-        component
-            .as_os_str()
-            .to_str()
-            .is_some_and(|name| EXCLUDED_DIRECTORY_NAMES.contains(&name))
+        component.as_os_str().to_str().is_some_and(|name| {
+            EXCLUDED_DIRECTORY_NAMES.contains(&name)
+                && !(exclusions.keep_native_dist && name == "dist")
+        })
     });
     if excluded_directory {
         return true;
@@ -400,6 +428,7 @@ pub(crate) fn snapshot_path_excluded(relative: &Path, exclusions: &SnapshotExclu
                 | ".yarnrc"
                 | ".pypirc"
                 | ".netrc"
+                | "keystore.properties"
                 | "id_rsa"
                 | "id_dsa"
                 | "id_ecdsa"
@@ -415,7 +444,7 @@ pub(crate) fn snapshot_path_excluded(relative: &Path, exclusions: &SnapshotExclu
         .is_some_and(|extension| {
             matches!(
                 extension.to_ascii_lowercase().as_str(),
-                "p8" | "p12" | "pfx" | "pem" | "key" | "mobileprovision"
+                "p8" | "p12" | "pfx" | "pem" | "key" | "jks" | "keystore" | "mobileprovision"
             )
         })
 }
@@ -439,10 +468,16 @@ fn workspace_archive_command(
     }
     command.args(["-czf"]).arg(archive_path);
     for name in EXCLUDED_DIRECTORY_NAMES {
-        command.arg(format!("--exclude={name}"));
+        if name != "dist" || !exclusions.keep_native_dist {
+            command.arg(format!("--exclude={name}"));
+        }
     }
     for prefix in &exclusions.prefixes {
-        command.arg(format!("--exclude={prefix}"));
+        if exclusions.keep_native_dist && prefix == "dist" {
+            command.arg("--exclude=./dist");
+        } else {
+            command.arg(format!("--exclude={prefix}"));
+        }
     }
     for pattern in [
         ".env",
@@ -451,6 +486,7 @@ fn workspace_archive_command(
         ".yarnrc",
         ".pypirc",
         ".netrc",
+        "keystore.properties",
         "id_rsa",
         "id_dsa",
         "id_ecdsa",
@@ -462,6 +498,8 @@ fn workspace_archive_command(
         "*.[pP][fF][xX]",
         "*.[pP][eE][mM]",
         "*.[kK][eE][yY]",
+        "*.[jJ][kK][sS]",
+        "*.[kK][eE][yY][sS][tT][oO][rR][eE]",
         "*.[mM][oO][bB][iI][lL][eE][pP][rR][oO][vV][iI][sS][iI][oO][nN]",
     ] {
         command.arg(format!("--exclude={pattern}"));
@@ -811,6 +849,54 @@ mod snapshot_tests {
         }
         assert!(args.contains(&archive.as_os_str()));
         assert_eq!(&args[args.len() - 3..], ["-C", root.to_str().unwrap(), "."]);
+    }
+
+    #[test]
+    fn laranative_snapshots_keep_shell_assets_and_leave_generated_files_behind() {
+        let fixture = Fixture::new();
+        let root = fixture.0.join("project");
+        let archive = fixture.0.join("project.tar.gz");
+        let layout = ProjectLayout {
+            kind: ProjectKind::LaraNative,
+            ..ProjectLayout::capacitor_default()
+        };
+        let mut exclusions = SnapshotExclusions::for_layout(&layout);
+        for file in [
+            "native/dist/index.html",
+            "dist/unused.js",
+            "target/build-output",
+            "native/gen/android/.tauri/cli-options-server.json",
+            "native/gen/android/keystore.properties",
+            "signing/upload.JKS",
+        ] {
+            let path = root.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "fixture").unwrap();
+        }
+        assert_eq!(inspect_snapshot_tree(&root, &mut exclusions).unwrap().0, 1);
+        assert!(
+            workspace_archive_command(&root, &archive, cfg!(target_os = "macos"), &exclusions)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let listing = Command::new("tar")
+            .arg("-tzf")
+            .arg(archive)
+            .output()
+            .unwrap();
+        assert!(listing.status.success());
+        let paths = String::from_utf8(listing.stdout).unwrap();
+        assert!(paths.contains("native/dist/index.html"), "{paths}");
+        for excluded in [
+            "unused.js",
+            "build-output",
+            "cli-options-server.json",
+            "keystore.properties",
+            "upload.JKS",
+        ] {
+            assert!(!paths.contains(excluded), "{paths}");
+        }
     }
 
     #[test]
