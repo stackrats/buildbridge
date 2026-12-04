@@ -97,7 +97,11 @@ where
     let workspace_root = format!("{guest_home}/BuildBridge/workspaces/active");
     let workspace = ios_container_path(layout, &workspace_root);
     let container_args = ios_container_args(layout, &workspace_root);
-    let env_source = guest_env_source(&workspace_root);
+    let env_source = format!(
+        "{}{}",
+        guest_env_source(&workspace_root, layout),
+        crate::recipes::laranative_ios_session(layout, &workspace_root, false, version)
+    );
     let operation_id = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()

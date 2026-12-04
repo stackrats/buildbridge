@@ -56,6 +56,7 @@ where
     );
     let prepare_project =
         ios_prepare_script(layout, &workspace, &toolchain.recipe_tools(), version);
+    let tauri_session = crate::recipes::laranative_ios_session(layout, &workspace, true, version);
     let container_args = ios_container_args(layout, &workspace);
     let scheme_argument = shell_single_quote(&scheme);
     let GuestToolchain {
@@ -138,9 +139,10 @@ fi
 {prepare_project}
 phase building
 cd "{workspace}"
-build_ios() {{
+build_ios() (
+    {tauri_session}
     /usr/bin/xcodebuild {container_args} -scheme {scheme_argument} -configuration Debug {build_destination} -derivedDataPath "{workspace}/.buildbridge/DerivedData" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO COMPILER_INDEX_STORE_ENABLE=NO{version_settings} build
-}}
+)
 build_log="{tools}/apple-build.log"
 build_status_file="{tools}/apple-build.status"
 # The output streams on while the exit status lands in a file, whichever shell runs this.

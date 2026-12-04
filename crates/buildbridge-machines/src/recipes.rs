@@ -295,6 +295,10 @@ fn ios_framework_script(
 ) -> String {
     let root = shell_single_quote(workspace);
     match layout.kind {
+        ProjectKind::LaraNative => laranative_tools(
+            "syncing_ios",
+            "aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios",
+        ),
         ProjectKind::Capacitor => format!(
             r#"phase syncing_ios
 cd {root}
@@ -699,6 +703,30 @@ fn android_framework_script(
     let root = shell_single_quote(workspace);
     let gradle_dir = shell_single_quote(&android_gradle_dir(layout, workspace));
     match layout.kind {
+        ProjectKind::LaraNative => format!(
+            "{}{}",
+            laranative_tools(
+                "syncing_android",
+                "aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android",
+            ),
+            r#"if ! command -v cc >/dev/null 2>&1 || ! command -v git >/dev/null 2>&1 || ! command -v unzip >/dev/null 2>&1 || ! command -v pkg-config >/dev/null 2>&1; then
+    export DEBIAN_FRONTEND=noninteractive
+    /usr/bin/apt-get update -qq
+    /usr/bin/apt-get install -qq -y --no-install-recommends gcc libc6-dev git unzip pkg-config > /dev/null
+fi
+if /bin/test -z "${NDK_HOME:-}"; then
+    for ndk in "$ANDROID_HOME"/ndk/*; do
+        if /bin/test -f "$ndk/source.properties"; then
+            export NDK_HOME="$ndk"
+        fi
+    done
+fi
+if /bin/test -z "${NDK_HOME:-}"; then
+    /usr/bin/printf '%s\n' 'Install the Android NDK on this builder before building LaraNative.' >&2
+    exit 1
+fi
+"#,
+        ),
         ProjectKind::Capacitor => format!(
             r#"phase syncing_android
 cd {root}
@@ -748,6 +776,81 @@ cd {root}
         // The same three that need nothing before Xcode need nothing before Gradle.
         ProjectKind::ReactNative | ProjectKind::NativePhp | ProjectKind::Native => String::new(),
     }
+}
+
+fn laranative_tools(phase: &str, targets: &str) -> String {
+    format!(
+        r#"phase {phase}
+export PATH="$HOME/.cargo/bin:$PATH"
+if ! command -v rustup >/dev/null || ! command -v cargo >/dev/null || ! command -v cargo-tauri >/dev/null; then
+    /usr/bin/printf '%s\n' 'Install Rust with rustup and cargo-tauri on this builder before building LaraNative.' >&2
+    exit 1
+fi
+rustup target add {targets}
+"#
+    )
+}
+
+/// Tauri writes its Gradle inputs and compiles the Rust for each requested ABI before bundling.
+pub(crate) fn laranative_android_build(workspace: &str, debug: bool, aab: bool) -> String {
+    let native = under(workspace, "native");
+    let debug = if debug { " --debug" } else { "" };
+    let aab = if aab { " --aab" } else { "" };
+    let version_check = laranative_version_check();
+    format!(
+        "{version_check}(cd {native} && cargo-tauri tauri android build --ci --apk{aab}{debug})"
+    )
+}
+
+/// Keep Tauri's IDE session alive while BuildBridge runs the Xcode build or signed archive.
+pub(crate) fn laranative_ios_session(
+    layout: &ProjectLayout,
+    workspace: &str,
+    debug: bool,
+    version: Option<&ProjectVersion>,
+) -> String {
+    if layout.kind != ProjectKind::LaraNative {
+        return String::new();
+    }
+    let debug = if debug { " --debug" } else { "" };
+    let config = version
+        .map(|version| {
+            let patch = serde_json::json!({
+                "version": version.version,
+                "bundle": { "iOS": { "bundleVersion": version.build } },
+            });
+            format!(" --config {}", shell_single_quote(&patch.to_string()))
+        })
+        .unwrap_or_default();
+    let native = under(workspace, "native");
+    let options = under(workspace, "native/gen/apple/.tauri/cli-options-server.json");
+    let version_check = laranative_version_check();
+    format!(
+        r#"{version_check}export DEVELOPER_DIR="${{DEVELOPER_DIR:-$HOME/Applications/Xcode.app/Contents/Developer}}"
+/bin/rm -f {options}
+(cd {native} && exec cargo-tauri tauri ios build --open --ci --no-sign{debug}{config}) </dev/null &
+tauri_pid=$!
+trap '/bin/kill "$tauri_pid" 2>/dev/null || true; wait "$tauri_pid" 2>/dev/null || true' EXIT
+tauri_attempt=0
+until /bin/test -s {options}; do
+    if ! /bin/kill -0 "$tauri_pid" 2>/dev/null || /bin/test "$tauri_attempt" -ge 900; then
+        /usr/bin/printf '%s\n' 'The Tauri CLI could not start the mobile build session.' >&2
+        exit 1
+    fi
+    tauri_attempt=$((tauri_attempt + 1))
+    /bin/sleep 1
+done
+"#
+    )
+}
+
+fn laranative_version_check() -> &'static str {
+    r#"export PATH="$HOME/.cargo/bin:$PATH"
+if ! cargo-tauri tauri --version | /usr/bin/awk -F '[ .]' '$1 == "tauri-cli" && $2 == 2 && $3 >= 13 { supported = 1 } END { exit !supported }'; then
+    /usr/bin/printf '%s\n' 'Install cargo-tauri 2.13 or a newer 2.x release on this builder to start a LaraNative build.' >&2
+    exit 1
+fi
+"#
 }
 
 /// Everything between a fresh snapshot and Gradle. Ends in the workspace directory.
@@ -916,6 +1019,34 @@ mod tests {
             }),
             android: None,
         }
+    }
+
+    #[test]
+    fn laranative_android_leaves_rust_and_gradle_compilation_to_the_tauri_cli() {
+        let workspace = "/root/Waypoint builds";
+        let debug = laranative_android_build(workspace, true, false);
+        assert!(debug.ends_with(
+            "(cd '/root/Waypoint builds/native' && cargo-tauri tauri android build --ci --apk --debug)"
+        ));
+        let release = laranative_android_build(workspace, false, true);
+        assert!(release.ends_with(
+            "(cd '/root/Waypoint builds/native' && cargo-tauri tauri android build --ci --apk --aab)"
+        ));
+    }
+
+    #[test]
+    fn laranative_ios_starts_the_session_in_the_native_shell() {
+        let mut layout = native_ios(true);
+        layout.kind = ProjectKind::LaraNative;
+        let script = laranative_ios_session(&layout, "/Users/b/Waypoint builds", false, None);
+        assert!(
+            script.contains(
+                "(cd '/Users/b/Waypoint builds/native' && exec cargo-tauri tauri ios build"
+            )
+        );
+        assert!(script.contains(
+            "until /bin/test -s '/Users/b/Waypoint builds/native/gen/apple/.tauri/cli-options-server.json'"
+        ));
     }
 
     #[test]

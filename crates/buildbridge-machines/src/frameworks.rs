@@ -182,6 +182,28 @@ pub(crate) const FRAMEWORKS: &[Framework] = &[
         missing_native: "This NativePHP project has no nativephp/ios or nativephp/android project yet. Run `php artisan native:install` in it and approve it again.",
     },
     Framework {
+        kind: ProjectKind::LaraNative,
+        label: "LaraNative",
+        detect: |markers| {
+            markers.has_file("Cargo.toml")
+                && markers.has_file("native/tauri.conf.json")
+                && std::fs::read_to_string(markers.root.join("native/Cargo.toml")).is_ok_and(
+                    |manifest| {
+                        manifest.lines().any(|line| {
+                            line.split_once('=')
+                                .is_some_and(|(name, _)| name.trim() == "laranative-runtime")
+                        })
+                    },
+                )
+        },
+        ios_dirs: &["native/gen/apple"],
+        android_dirs: &["native/gen/android"],
+        javascript: true,
+        web_assets: true,
+        predict: None,
+        missing_native: "Generate the LaraNative shell with `cargo tauri ios init` on macOS or `cargo tauri android init` from the app's native directory, then approve it again.",
+    },
+    Framework {
         kind: ProjectKind::Native,
         label: "Native",
         detect: |_| true,

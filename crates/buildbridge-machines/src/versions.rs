@@ -337,6 +337,73 @@ pub(crate) fn apple_version_xcconfig(version: &ProjectVersion) -> String {
     )
 }
 
+/// The Android version used by Tauri's generated Gradle project.
+pub fn tauri_android_project_version(config: &serde_json::Value) -> Option<ProjectVersion> {
+    let version = config.get("version")?.as_str()?;
+    let build = if let Some(code) = config
+        .pointer("/bundle/android/versionCode")
+        .and_then(serde_json::Value::as_u64)
+    {
+        code
+    } else {
+        let mut parts = version.split(['-', '+']).next()?.split('.');
+        let major = parts.next()?.parse::<u64>().ok()?;
+        let minor = parts.next()?.parse::<u64>().ok()?;
+        let patch = parts.next()?.parse::<u64>().ok()?;
+        major
+            .checked_mul(1_000_000)?
+            .checked_add(minor.checked_mul(1_000)?)?
+            .checked_add(patch)?
+    }
+    .to_string();
+    (valid_project_version(version) && valid_android_version_code(&build)).then(|| ProjectVersion {
+        version: version.to_owned(),
+        build,
+    })
+}
+
+pub fn set_tauri_android_project_version(
+    config: &str,
+    version: &ProjectVersion,
+) -> Result<String, String> {
+    validate_android_version(version)?;
+    let mut document: serde_json::Value = serde_json::from_str(config)
+        .map_err(|error| format!("tauri.conf.json is invalid: {error}"))?;
+    if !document.is_object() {
+        return Err("tauri.conf.json must contain a JSON object.".to_string());
+    }
+    document["version"] = serde_json::json!(version.version);
+    if document.get("bundle").is_none() {
+        document["bundle"] = serde_json::json!({});
+    }
+    let bundle = document["bundle"]
+        .as_object_mut()
+        .ok_or_else(|| "tauri.conf.json must describe bundle settings as an object.".to_string())?;
+    let android = bundle
+        .entry("android")
+        .or_insert_with(|| serde_json::json!({}))
+        .as_object_mut()
+        .ok_or_else(|| {
+            "tauri.conf.json must describe Android settings as an object.".to_string()
+        })?;
+    android.insert(
+        "versionCode".to_string(),
+        serde_json::json!(
+            version
+                .build
+                .parse::<u32>()
+                .map_err(|error| error.to_string())?
+        ),
+    );
+    android.insert(
+        "autoIncrementVersionCode".to_string(),
+        serde_json::Value::Bool(false),
+    );
+    serde_json::to_string_pretty(&document)
+        .map(|text| format!("{text}\n"))
+        .map_err(|error| error.to_string())
+}
+
 /// The version a Flutter app declares in its pubspec: `version: 1.2.3+4`, the build number
 /// after the plus and 1 when there is none, as the Flutter tool reads it.
 pub fn pubspec_project_version(pubspec: &str) -> Option<ProjectVersion> {
@@ -453,6 +520,24 @@ pub fn set_expo_project_version(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn android_tauri_versions_use_the_config_and_keep_other_bundle_settings() {
+        let original = r#"{"version":"1.2.3","bundle":{"android":{"minSdkVersion":26}}}"#;
+        let config = serde_json::from_str(original).unwrap();
+        assert_eq!(
+            tauri_android_project_version(&config).unwrap().build,
+            "1002003"
+        );
+        let version = ProjectVersion {
+            version: "1.2.4".to_owned(),
+            build: "1003".to_owned(),
+        };
+        let revised = set_tauri_android_project_version(original, &version).unwrap();
+        let config = serde_json::from_str(&revised).unwrap();
+        assert_eq!(tauri_android_project_version(&config), Some(version));
+        assert_eq!(config["bundle"]["android"]["minSdkVersion"], 26);
+    }
 
     const PBXPROJ: &str = "\t\t\t\tCODE_SIGN_STYLE = Automatic;\n\t\t\t\tCURRENT_PROJECT_VERSION = 15;\n\t\t\t\tINFOPLIST_FILE = App/Info.plist;\n\t\t\t\tMARKETING_VERSION = 3.2.0;\n\t\t\t};\n\t\t\tname = Debug;\n\t\t};\n\t\t\t\tCURRENT_PROJECT_VERSION = 15;\n\t\t\t\tMARKETING_VERSION = 3.2.0;\n\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = com.example.app;\n";
 

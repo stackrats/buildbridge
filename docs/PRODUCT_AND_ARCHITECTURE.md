@@ -1447,6 +1447,19 @@ The following decisions should be treated as settled until this document is deli
     shell that is there, and running the install inside the machine would need a pinned PHP and
     Composer, which is the next step if anyone wants a build from a bare checkout.
 
+    **LaraNative.** A Rust application with a Tauri shell that depends on `laranative-runtime`
+    can use the generated `native/gen/apple` and `native/gen/android` projects for BuildBridge
+    jobs. Generate the platforms before approving the application. Approve a self-contained
+    folder with its Cargo workspace and any local dependencies inside it. The builder must
+    have rustup and cargo-tauri 2.13, with the Android NDK on Android builders. The recipes add
+    the platform Rust targets. Android builds use Tauri's bundler, then BuildBridge signs and
+    verifies the requested APK and AAB. On iOS, the Tauri CLI's build session stays open while
+    BuildBridge drives Xcode. Android versions come from Tauri's configuration. Snapshots retain the shell's
+    `native/dist` assets and exclude local signing files, compiler outputs, and Tauri's
+    transient build session. The signing flow uses the application's own bundle IDs and credentials.
+    The Waypoint Android smoke test built a four-ABI debug APK and a test-signed ARM64 and
+    x86-64 APK and AAB. The signed APK opened its native Places screen in airplane mode.
+
     **What was built (2026-09-08).** Each fixture was approved, synchronized and built for
     Android through the command line, in a throwaway toolchain container of its own, and every
     kind produced a debug APK the container read back: the native Gradle project
