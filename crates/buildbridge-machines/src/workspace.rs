@@ -474,7 +474,13 @@ fn workspace_archive_command(
     }
     for prefix in &exclusions.prefixes {
         if exclusions.keep_native_dist && prefix == "dist" {
-            command.arg("--exclude=./dist");
+            // BSD tar ignores a leading "./" when matching exclusions. Its caret anchor
+            // keeps the top-level dist out without also dropping the Tauri shell's assets.
+            command.arg(if macos {
+                "--exclude=^dist"
+            } else {
+                "--exclude=./dist"
+            });
         } else {
             command.arg(format!("--exclude={prefix}"));
         }
@@ -807,20 +813,23 @@ pub(crate) fn signing_progress(
 #[cfg(test)]
 mod snapshot_tests {
     use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
 
     struct Fixture(PathBuf);
 
     impl Fixture {
         fn new() -> Self {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
             let path = std::env::temp_dir().join(format!(
-                "buildbridge-snapshot-{}-{}",
+                "buildbridge-snapshot-{}-{}-{}",
                 std::process::id(),
                 SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .unwrap()
-                    .as_nanos()
+                    .as_nanos(),
+                NEXT.fetch_add(1, Ordering::Relaxed),
             ));
-            fs::create_dir_all(&path).unwrap();
+            fs::create_dir(&path).unwrap();
             Self(path)
         }
     }

@@ -863,6 +863,7 @@ pub(crate) fn remove_apple_device_run_error(paths: &MachinePaths) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
 
     const RELEASE_IDENTIFIER: &str = "com.example.app";
     const DEBUG_IDENTIFIER: &str = "com.example.app.debug";
@@ -883,14 +884,17 @@ mod tests {
     }
 
     fn test_paths() -> (PathBuf, MachinePaths) {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         let directory = std::env::temp_dir().join(format!(
-            "buildbridge-device-signing-{}-{}",
+            "buildbridge-device-signing-{}-{}-{}",
             std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
-                .as_nanos()
+                .as_nanos(),
+            NEXT.fetch_add(1, Ordering::Relaxed),
         ));
+        fs::create_dir(&directory).unwrap();
         let app = Engine::new(EngineDeps {
             config_dir: directory.join("config"),
             data_dir: directory.join("data"),
