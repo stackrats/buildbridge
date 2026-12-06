@@ -156,9 +156,9 @@ pub async fn provision_mac_signing(
 }
 
 /// Provisions one kit into a machine's guest keychain: the distribution identity, the
-/// development identity when the kit holds one, and every profile, replacing what the previous
-/// provisioning installed. A kit that holds a Team key but no distribution files gets them
-/// created at Apple first, so a Team key and a keychain password are all a kit needs.
+/// development identity when the kit holds one, and the project's profiles, replacing what the
+/// previous provisioning installed. A kit that holds a Team key but no distribution files gets
+/// them created at Apple first, so a Team key and a keychain password are all a kit needs.
 pub(crate) async fn provision_with_kit(
     app: &Engine,
     machine_id: &str,
