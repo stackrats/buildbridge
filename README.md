@@ -106,7 +106,7 @@ buildbridge project sync team-mac
 buildbridge build test team-mac --target device_sdk
 buildbridge signing attach team-mac ios-signing
 buildbridge signing provision team-mac
-buildbridge build archive team-mac
+buildbridge build release team-mac
 ```
 
 **Android:** Create an environment and make a debug APK. For the signed release, the example uses existing Android signing credentials with an upload key and the ID `android-signing`.
@@ -121,7 +121,7 @@ buildbridge signing attach android-builder android-signing
 buildbridge build release android-builder --outputs both
 ```
 
-Use `--outputs aab` or `--outputs apk` to export only one Android format. Progress streams to stderr and results go to stdout; add `--json` for structured output. The desktop and CLI prevent concurrent operations on the same machine.
+`build release` makes the signed build on either platform: the archive and IPA on a macOS machine, or the AAB and APK on an Android one. `build archive` still works for macOS machines. Use `--outputs aab` or `--outputs apk` to export only one Android format. Progress streams to stderr and results go to stdout; add `--json` for structured output. The desktop and CLI prevent concurrent operations on the same machine.
 
 ## Development
 
