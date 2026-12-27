@@ -130,6 +130,13 @@ pub(crate) fn guest_ssh_command(
     known_hosts_path: &Path,
 ) -> Command {
     let destination = format!("{username}@127.0.0.1");
+    // A status check must not wait on a guest that is starting. An operation must, on one that
+    // is busy: a guest compiling on every core can take longer than that to answer.
+    let connect_timeout = if current_scope().is_some() {
+        "ConnectTimeout=30"
+    } else {
+        "ConnectTimeout=3"
+    };
     let mut command = Command::new("ssh");
     command
         .arg("-F")
@@ -138,7 +145,7 @@ pub(crate) fn guest_ssh_command(
             "-o",
             "BatchMode=yes",
             "-o",
-            "ConnectTimeout=3",
+            connect_timeout,
             "-o",
             "IdentitiesOnly=yes",
             "-o",

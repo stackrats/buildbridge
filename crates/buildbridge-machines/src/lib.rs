@@ -1439,6 +1439,21 @@ mod tests {
     }
 
     #[test]
+    fn an_operation_waits_longer_than_a_status_check_for_a_busy_guest_to_answer() {
+        let waits_for = |seconds: &str| {
+            let command = guest_ssh_command(50_922, "builder", Path::new("k"), Path::new("h"));
+            command
+                .get_args()
+                .any(|argument| argument == format!("ConnectTimeout={seconds}").as_str())
+        };
+        assert!(waits_for("3"));
+        let operation = enter_operation(OperationScope::new());
+        assert!(waits_for("30"));
+        drop(operation);
+        assert!(waits_for("3"));
+    }
+
+    #[test]
     fn guest_username_is_safe_for_an_ssh_destination() {
         for username in ["matt", "build_user", "build.user", "_service", "build-user"] {
             assert!(valid_guest_username(username));
