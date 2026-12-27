@@ -1106,7 +1106,8 @@ pub(crate) fn android_release_phase_detail(phase: AndroidReleasePhase) -> &'stat
 pub(crate) fn android_build_log_is_diagnostic(line: &str) -> bool {
     let normalized = line.to_ascii_lowercase();
 
-    normalized.starts_with("error:")
+    shared_build_log_is_diagnostic(&normalized)
+        || normalized.starts_with("error:")
         || normalized.starts_with("e: ")
         || normalized.contains(": error:")
         || normalized.contains("execution failed for task")
@@ -1115,7 +1116,6 @@ pub(crate) fn android_build_log_is_diagnostic(line: &str) -> bool {
             && (normalized.contains("failed") || normalized.contains("error"))
         || normalized.starts_with("failure:")
         || normalized.contains("build failed")
-        || normalized.contains("err_pnpm")
         || normalized.contains("exception:")
 }
 

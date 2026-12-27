@@ -1938,6 +1938,8 @@ mod tests {
             "    CompileAssetCatalogVariant thinned /tmp/App.app /project/Assets.xcassets",
             "make: *** No rule to make target `universal-darwin24/ruby/config.h', needed by `nkf.o'.  Stop.",
             "ERROR: Failed to build gem native extension.",
+            "error[E0425]: cannot find value `trail` in this scope",
+            "npm error `npm ci` can only install packages when your package.json and package-lock.json or npm-shrinkwrap.json are in sync.",
         ] {
             assert!(
                 apple_build_log_is_diagnostic(line),
@@ -1953,6 +1955,23 @@ mod tests {
                 !apple_build_log_is_diagnostic(line),
                 "{line} is not a diagnostic"
             );
+        }
+    }
+
+    #[test]
+    fn a_log_line_loses_its_colours_whole() {
+        for (written, kept) in [
+            (
+                "\u{1b}[1m\u{1b}[92m   Compiling\u{1b}[0m trail v0.1.0",
+                "Compiling trail v0.1.0",
+            ),
+            (
+                "\u{1b}[1m\u{1b}[38;5;9merror[E0425]\u{1b}[0m\u{1b}[1m: cannot find\u{1b}[0m",
+                "error[E0425]: cannot find",
+            ),
+            ("a\u{1b}(B\u{7}b\tc [32m] \u{1b}[", "a(Bb\tc [32m]"),
+        ] {
+            assert_eq!(sanitize_build_log_line(written), kept);
         }
     }
 
