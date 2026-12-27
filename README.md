@@ -125,6 +125,8 @@ buildbridge build release android-builder --outputs both
 
 A LaraNative release is built for current phones, which are all 64-bit ARM. Add other processors with `--target`, such as `--target aarch64,armv7` for older phones too. For an app with native screens only, approve it with `--native-only` to leave the web view out.
 
+`buildbridge build upload <machine>` sends the last signed release to its store: the AAB to Google Play as a draft for internal testing, or the IPA to App Store Connect. Connect Google Play to the machine in the desktop first. The draft reaches nobody until you roll it out in Play Console, and App Store Connect offers the IPA to TestFlight once Apple has processed it.
+
 Progress streams to stderr and results go to stdout; add `--json` for structured output. The desktop and CLI prevent concurrent operations on the same machine.
 
 ## Development

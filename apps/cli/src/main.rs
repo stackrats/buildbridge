@@ -302,6 +302,10 @@ enum BuildCommand {
         #[arg(long)]
         build: Option<String>,
     },
+    /// Send the last signed release to its store: the AAB to Google Play, as a draft on the
+    /// internal testing track that reaches nobody until you roll it out in Play Console, or the
+    /// IPA to App Store Connect, which offers it to TestFlight once Apple has processed it.
+    Upload { machine: String },
     /// Ask the store which build numbers it already holds for this app.
     Check {
         machine: String,
@@ -1611,6 +1615,74 @@ async fn run(cli: Cli) -> Result<(), String> {
                         );
                         println!("IPA: {}", text(&archive["ipa"]["path"]));
                         println!("Archive: {}", text(&archive["archive"]["path"]));
+                    },
+                )
+            }
+        }
+        Command::Build(BuildCommand::Upload { machine }) => {
+            let view = serde_json::to_value(e::get_machine(engine, machine.clone()).await?)
+                .map_err(|error| error.to_string())?;
+            if machine_is_android(engine, &machine).await? {
+                let release = &view["android"]["release"];
+                let sha256 = release["aab"]["sha256"].as_str().ok_or_else(|| {
+                    "There is no signed AAB to upload. Run `buildbridge build release` first."
+                        .to_string()
+                })?;
+                eprintln!(
+                    "Uploading {} {} ({}) to Google Play",
+                    text(&release["applicationId"]),
+                    text(&release["versionName"]),
+                    text(&release["versionCode"])
+                );
+                report(
+                    json,
+                    &on_machine(
+                        engine,
+                        &machine,
+                        e::upload_google_play(engine, machine.clone(), sha256.to_string()),
+                    )
+                    .await?,
+                    |upload| {
+                        println!(
+                            "Uploaded {} ({}) as a {} on Google Play's {} track. Review it and roll it out in Play Console.",
+                            text(&upload["packageName"]),
+                            text(&upload["versionCode"]),
+                            text(&upload["status"]),
+                            text(&upload["track"])
+                        )
+                    },
+                )
+            } else {
+                let archive = &view["archive"];
+                let sha256 = archive["ipa"]["sha256"].as_str().ok_or_else(|| {
+                    "There is no signed IPA to upload. Run `buildbridge build release` first."
+                        .to_string()
+                })?;
+                eprintln!(
+                    "Uploading {} ({}) to App Store Connect",
+                    text(&archive["marketingVersion"]),
+                    text(&archive["buildNumber"])
+                );
+                on_machine(
+                    engine,
+                    &machine,
+                    e::upload_apple_archive(engine, machine.clone(), sha256.to_string()),
+                )
+                .await?;
+                report(
+                    json,
+                    &json!({
+                        "store": "app_store_connect",
+                        "marketingVersion": archive["marketingVersion"],
+                        "buildNumber": archive["buildNumber"],
+                        "sha256": sha256,
+                    }),
+                    |upload| {
+                        println!(
+                            "Uploaded {} ({}) to App Store Connect. Apple takes a few minutes to process it.",
+                            text(&upload["marketingVersion"]),
+                            text(&upload["buildNumber"])
+                        )
                     },
                 )
             }
