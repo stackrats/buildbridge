@@ -9,13 +9,12 @@ pub async fn verify_apple_developer_team(
     let workspace = load_apple_workspace(&paths)?.ok_or_else(|| {
         "Approve an Apple project before verifying its developer team.".to_string()
     })?;
-    let development_team = workspace.development_team.ok_or_else(|| {
-        "buildbridge could not detect DEVELOPMENT_TEAM in the approved project.".to_string()
-    })?;
-    let bundle_identifier = workspace.bundle_identifier.ok_or_else(|| {
-        "buildbridge could not detect PRODUCT_BUNDLE_IDENTIFIER in the approved project."
-            .to_string()
-    })?;
+    let development_team = workspace
+        .development_team
+        .ok_or_else(|| undetected_development_team(&workspace.layout))?;
+    let bundle_identifier = workspace
+        .bundle_identifier
+        .ok_or_else(|| undetected_bundle_identifier(&workspace.layout))?;
     let secrets = resolve_signing_kit_for(app, &machine_id).await?;
     let key_id = secrets.app_store_connect_key_id.ok_or_else(|| {
         "The stored signing credentials do not include an App Store Connect Key ID.".to_string()
@@ -51,10 +50,9 @@ pub async fn create_apple_replacement_profile(
     let workspace = load_apple_workspace(&paths)?.ok_or_else(|| {
         "Approve an Apple project before creating a provisioning profile.".to_string()
     })?;
-    let bundle_identifier = workspace.bundle_identifier.ok_or_else(|| {
-        "buildbridge could not detect PRODUCT_BUNDLE_IDENTIFIER in the approved project."
-            .to_string()
-    })?;
+    let bundle_identifier = workspace
+        .bundle_identifier
+        .ok_or_else(|| undetected_bundle_identifier(&workspace.layout))?;
     let mut secrets = resolve_signing_kit_for(app, &machine_id).await?;
     if secrets.provisioning_profile_paths.len() >= MAX_PROVISIONING_PROFILES {
         return Err(format!(

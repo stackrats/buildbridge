@@ -1137,6 +1137,7 @@ async fn run_android_signed_release(
     env_set_id: Option<String>,
     outputs: Option<AndroidReleaseOutputs>,
     version: Option<ProjectVersionInput>,
+    architectures: Option<Vec<AndroidArchitecture>>,
 ) -> Result<RunAndroidReleaseResult, String> {
     buildbridge_engine::run_android_signed_release(
         &desktop.engine,
@@ -1144,6 +1145,7 @@ async fn run_android_signed_release(
         env_set_id,
         outputs,
         version,
+        architectures,
     )
     .await
 }

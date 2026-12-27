@@ -878,8 +878,9 @@ use crate::{
     SIGNING_KEYCHAIN_NAME, apple_archive_signing_xcconfig, apple_build_log_is_diagnostic,
     apple_version_xcconfig, build_setting_value, guest_env_source, ios_container_args,
     ios_container_path, profile_allows_bundle, rebuild_web_assets_with_env, run_guest_command,
-    sanitize_build_log_line, stream_bytes_to_guest, valid_release_value, validate_apple_version,
-    validate_layout, validate_signing_target, write_secret_frame,
+    sanitize_build_log_line, stream_bytes_to_guest, valid_release_value, valid_signing_target_name,
+    validate_apple_version, validate_layout, validate_signing_target, write_secret_frame,
+    xcode_configuration,
 };
 
 const DEVICE_RUN_JOB: &str = "apple-device-run";
@@ -1044,13 +1045,14 @@ pub fn resolve_debug_bundle_identifier(
     let workspace_root = format!("{guest_home}/BuildBridge/workspaces/active");
     let container_args = ios_container_args(layout, &workspace_root);
     let derived_data = format!("{workspace_root}/.buildbridge/DerivedData");
+    let configuration = xcode_configuration(layout, false);
     let settings = run_guest_command(
         ssh_port,
         username,
         identity_path,
         known_hosts_path,
         &format!(
-            "set -o pipefail; {} {} -scheme {} -configuration Debug -destination 'generic/platform=iOS' -derivedDataPath {} -showBuildSettings | /usr/bin/awk '$1 == \"TARGET_NAME\" || $1 == \"PRODUCT_BUNDLE_IDENTIFIER\" || $1 == \"CODESIGNING_FOLDER_PATH\" {{ print }}'",
+            "set -o pipefail; {} {} -scheme {} -configuration {configuration} -destination 'generic/platform=iOS' -derivedDataPath {} -showBuildSettings | /usr/bin/awk '$1 == \"TARGET_NAME\" || $1 == \"PRODUCT_BUNDLE_IDENTIFIER\" || $1 == \"CODESIGNING_FOLDER_PATH\" {{ print }}'",
             shell_single_quote(&xcodebuild),
             container_args,
             shell_single_quote(scheme),
@@ -1082,12 +1084,7 @@ pub(crate) fn parse_device_build_target(
             "Xcode did not return where the Debug product is built".to_string(),
         )
     })?;
-    if target.is_empty()
-        || target.len() > 128
-        || !target
-            .chars()
-            .all(|character| character.is_ascii_alphanumeric() || character == '_')
-    {
+    if !valid_signing_target_name(target) {
         return Err(ProviderError::GuestBridge(
             "the application target name cannot be represented safely in target-scoped signing settings"
                 .to_string(),
@@ -1536,6 +1533,7 @@ fn run_device_build_helper<F>(
     scheme: &str,
     derived_data_path: &str,
     signing_settings_path: &str,
+    configuration: &str,
     env_source: &str,
     keychain_password: &str,
     started_at: Instant,
@@ -1545,7 +1543,7 @@ where
     F: FnMut(AppleDeviceRunProgress),
 {
     let remote_command = format!(
-        "{env_source}{} --device-build {} {} {} {} {} {} 2>&1",
+        "{env_source}{} --device-build {} {} {} {} {} {} {} 2>&1",
         shell_single_quote(helper_path),
         shell_single_quote(keychain_path),
         shell_single_quote(xcodebuild_path),
@@ -1553,6 +1551,7 @@ where
         shell_single_quote(scheme),
         shell_single_quote(derived_data_path),
         shell_single_quote(signing_settings_path),
+        shell_single_quote(configuration),
     );
     let mut child = guest_ssh_command(ssh_port, username, identity_path, known_hosts_path)
         .arg(remote_command)
@@ -1739,10 +1738,11 @@ where
     let workspace_root = format!("{guest_home}/BuildBridge/workspaces/active");
     let workspace = ios_container_path(layout, &workspace_root);
     let container_args = ios_container_args(layout, &workspace_root);
+    let configuration = xcode_configuration(layout, false);
     let env_source = format!(
         "{}{}",
         guest_env_source(&workspace_root, layout),
-        crate::recipes::laranative_ios_session(layout, &workspace_root, true, version)
+        crate::laranative::ios_session(layout, &workspace_root, true, version, false)
     );
     let derived_data = format!("{workspace_root}/.buildbridge/DerivedData");
     let live_reload_root = format!("{workspace_root}/.buildbridge/DeviceLiveReload");
@@ -1853,7 +1853,7 @@ where
                 identity_path,
                 known_hosts_path,
                 &format!(
-                    "set -o pipefail; {} {} -scheme {} -configuration Debug -destination 'generic/platform=iOS' -derivedDataPath {} -showBuildSettings | /usr/bin/awk '$1 == \"TARGET_NAME\" || $1 == \"PRODUCT_BUNDLE_IDENTIFIER\" || $1 == \"CODESIGNING_FOLDER_PATH\" {{ print }}'",
+                    "set -o pipefail; {} {} -scheme {} -configuration {configuration} -destination 'generic/platform=iOS' -derivedDataPath {} -showBuildSettings | /usr/bin/awk '$1 == \"TARGET_NAME\" || $1 == \"PRODUCT_BUNDLE_IDENTIFIER\" || $1 == \"CODESIGNING_FOLDER_PATH\" {{ print }}'",
                     shell_single_quote(&xcodebuild),
                     container_args,
                     shell_single_quote(scheme),
@@ -1921,6 +1921,7 @@ where
                 scheme,
                 &derived_data,
                 &signing_settings,
+                configuration,
                 &env_source,
                 keychain_password,
                 started_at,

@@ -27,6 +27,7 @@ mod disk;
 mod docker;
 mod dockur;
 mod frameworks;
+mod laranative;
 mod live_reload;
 pub mod native_mac;
 mod optimizations;
@@ -64,6 +65,11 @@ pub use archive::*;
 use build_log::*;
 pub use docker::*;
 pub use dockur::DOCKUR_IMAGE;
+pub use laranative::{
+    AndroidArchitecture, LaraNativeApp, UPDATES_FILE, android_laranative_updates,
+    apple_laranative_updates, laranative_phone_env, record_laranative_release,
+    validate_laranative_version,
+};
 pub use live_reload::*;
 pub use native_mac::native_sha256;
 pub use optimizations::*;
@@ -1439,6 +1445,21 @@ mod tests {
     }
 
     #[test]
+    fn an_operation_waits_longer_than_a_status_check_for_a_busy_guest_to_answer() {
+        let waits_for = |seconds: &str| {
+            let command = guest_ssh_command(50_922, "builder", Path::new("k"), Path::new("h"));
+            command
+                .get_args()
+                .any(|argument| argument == format!("ConnectTimeout={seconds}").as_str())
+        };
+        assert!(waits_for("3"));
+        let operation = enter_operation(OperationScope::new());
+        assert!(waits_for("30"));
+        drop(operation);
+        assert!(waits_for("3"));
+    }
+
+    #[test]
     fn guest_username_is_safe_for_an_ssh_destination() {
         for username in ["matt", "build_user", "build.user", "_service", "build-user"] {
             assert!(valid_guest_username(username));
@@ -1923,6 +1944,8 @@ mod tests {
             "    CompileAssetCatalogVariant thinned /tmp/App.app /project/Assets.xcassets",
             "make: *** No rule to make target `universal-darwin24/ruby/config.h', needed by `nkf.o'.  Stop.",
             "ERROR: Failed to build gem native extension.",
+            "error[E0425]: cannot find value `trail` in this scope",
+            "npm error `npm ci` can only install packages when your package.json and package-lock.json or npm-shrinkwrap.json are in sync.",
         ] {
             assert!(
                 apple_build_log_is_diagnostic(line),
@@ -1938,6 +1961,23 @@ mod tests {
                 !apple_build_log_is_diagnostic(line),
                 "{line} is not a diagnostic"
             );
+        }
+    }
+
+    #[test]
+    fn a_log_line_loses_its_colours_whole() {
+        for (written, kept) in [
+            (
+                "\u{1b}[1m\u{1b}[92m   Compiling\u{1b}[0m trail v0.1.0",
+                "Compiling trail v0.1.0",
+            ),
+            (
+                "\u{1b}[1m\u{1b}[38;5;9merror[E0425]\u{1b}[0m\u{1b}[1m: cannot find\u{1b}[0m",
+                "error[E0425]: cannot find",
+            ),
+            ("a\u{1b}(B\u{7}b\tc [32m] \u{1b}[", "a(Bb\tc [32m]"),
+        ] {
+            assert_eq!(sanitize_build_log_line(written), kept);
         }
     }
 
@@ -2150,6 +2190,27 @@ mod tests {
             signing_settings
                 .contains("PROVISIONING_PROFILE_SPECIFIER = $(BUILDBRIDGE_PROFILE_$(TARGET_NAME))")
         );
+        // The name of a setting holds no hyphen, so a target with one is asked for as Xcode
+        // writes it in an identifier.
+        let hyphenated = apple_archive_signing_xcconfig(
+            "2fast-native_iOS",
+            "TEAM123456",
+            "0123456789ABCDEF0123456789ABCDEF01234567",
+            "01234567-89AB-CDEF-0123-456789ABCDEF",
+        );
+        assert!(
+            hyphenated.contains("BUILDBRIDGE_STYLE__fast_native_iOS = Manual"),
+            "{hyphenated}"
+        );
+        assert!(
+            hyphenated
+                .contains("CODE_SIGN_STYLE = $(BUILDBRIDGE_STYLE_$(TARGET_NAME:c99extidentifier))"),
+            "{hyphenated}"
+        );
+        assert!(valid_signing_target_name("trail-native_iOS"));
+        for refused in ["", "My App", "App$(x)", "App;"] {
+            assert!(!valid_signing_target_name(refused), "{refused}");
+        }
         assert_eq!(
             build_setting_value(
                 "    TARGET_NAME = App\n    PRODUCT_BUNDLE_IDENTIFIER = com.example.app",

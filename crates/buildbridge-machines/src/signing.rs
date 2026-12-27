@@ -384,6 +384,21 @@ where
                 "macOS returned incomplete provisioning profile metadata".to_string(),
             ));
         }
+        let accepted = std::iter::once(bundle_identifier)
+            .chain(material.extra_bundle_identifiers.iter().map(String::as_str));
+        let allows_project = |profile: &crate::ProvisioningProfileSummary| {
+            accepted
+                .clone()
+                .any(|bundle| profile_allows_bundle(&profile.application_identifier, bundle))
+        };
+        // A shared kit can contain several apps. Keep profiles and staged paths paired,
+        // and retain the mismatch diagnostic when the kit has no profile for this project.
+        let has_matching_profiles = profiles.iter().any(&allows_project);
+        let (guest_profiles, profiles): (Vec<_>, Vec<_>) = guest_profiles
+            .into_iter()
+            .zip(profiles)
+            .filter(|(_, profile)| !has_matching_profiles || allows_project(profile))
+            .unzip();
         for profile in &profiles {
             if profile.team_identifier != development_team {
                 return Err(ProviderError::GuestBridge(format!(
@@ -391,17 +406,12 @@ where
                     profile.uuid, profile.team_identifier, development_team
                 )));
             }
-            let accepted = std::iter::once(bundle_identifier)
-                .chain(material.extra_bundle_identifiers.iter().map(String::as_str));
-            if !accepted
-                .clone()
-                .any(|bundle| profile_allows_bundle(&profile.application_identifier, bundle))
-            {
+            if !allows_project(profile) {
                 return Err(ProviderError::GuestBridge(format!(
                     "provisioning profile {} allows {}, not the project bundle identifier {}",
                     profile.uuid,
                     profile.application_identifier,
-                    accepted.collect::<Vec<_>>().join(" or ")
+                    accepted.clone().collect::<Vec<_>>().join(" or ")
                 )));
             }
             // Development profiles carry the development certificate; App Store, ad hoc and

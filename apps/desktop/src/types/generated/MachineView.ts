@@ -37,7 +37,11 @@ vaultIssue: string | null, guest: MacGuestAccessView, appleWorkspace: StoredAppl
  * approved, or when it does not declare exactly one of each. A build that asks for a
  * different one writes it back into those files.
  */
-projectVersion: ProjectVersion | null, signing: SigningProvisioningResult | null, archive: AppleArchiveResult | null, 
+projectVersion: ProjectVersion | null, 
+/**
+ * The file that version is in, relative to the project, once one is approved.
+ */
+projectVersionFile: string | null, signing: SigningProvisioningResult | null, archive: AppleArchiveResult | null, 
 /**
  * The env set the retained archive was built with, if any.
  */

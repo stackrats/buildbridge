@@ -221,10 +221,10 @@ pub async fn prepare_apple_device_signing(
     if !workspace.last_build_succeeded {
         return Err("Complete the unsigned project test build first.".to_string());
     }
-    let bundle_identifier = workspace.bundle_identifier.clone().ok_or_else(|| {
-        "buildbridge could not detect one release bundle identifier. Re-approve the project after setting PRODUCT_BUNDLE_IDENTIFIER in Xcode."
-            .to_string()
-    })?;
+    let bundle_identifier = workspace
+        .bundle_identifier
+        .clone()
+        .ok_or_else(|| undetected_bundle_identifier(&workspace.layout))?;
     let current = build_machine_view(app, &paths).await?;
     ensure_apple_project_guest_ready(&current)?;
     let mut kit = resolve_signing_kit_for(app, &machine_id).await?;
@@ -378,39 +378,47 @@ pub async fn prepare_apple_device_signing(
             apple_api::register_device(&key_id, &issuer_id, &private_key, &udid, &device_name)
                 .await?;
 
-        if device_bundle_identifier != bundle_identifier {
+        let separate_debug_id = device_bundle_identifier != bundle_identifier;
+        let device_bundle_name = if separate_debug_id {
+            format!("{} Debug", workspace.name)
+        } else {
+            workspace.name.clone()
+        };
+        report(
+            DeviceSigningPhase::CheckingProfiles,
+            &format!("Checking the Developer Bundle ID for {device_bundle_identifier}"),
+        );
+        let ensured = apple_api::ensure_bundle_id(
+            &key_id,
+            &issuer_id,
+            &private_key,
+            &device_bundle_identifier,
+            &device_bundle_name,
+        )
+        .await?;
+        if separate_debug_id && ensured.created {
             report(
                 DeviceSigningPhase::CheckingProfiles,
                 &format!(
-                    "Registering the Debug identifier {device_bundle_identifier} at Apple with the main app's capabilities"
+                    "Copying the main app's capabilities to {device_bundle_identifier}"
                 ),
             );
-            let ensured = apple_api::ensure_bundle_id(
+            let main = apple_api::ensure_bundle_id(
                 &key_id,
                 &issuer_id,
                 &private_key,
-                &device_bundle_identifier,
-                &format!("{} Debug", workspace.name),
+                &bundle_identifier,
+                &workspace.name,
             )
             .await?;
-            if ensured.created {
-                let main = apple_api::ensure_bundle_id(
-                    &key_id,
-                    &issuer_id,
-                    &private_key,
-                    &bundle_identifier,
-                    &workspace.name,
-                )
-                .await?;
-                apple_api::copy_bundle_id_capabilities(
-                    &key_id,
-                    &issuer_id,
-                    &private_key,
-                    &main.id,
-                    &ensured.id,
-                )
-                .await?;
-            }
+            apple_api::copy_bundle_id_capabilities(
+                &key_id,
+                &issuer_id,
+                &private_key,
+                &main.id,
+                &ensured.id,
+            )
+            .await?;
         }
         report(
             DeviceSigningPhase::CheckingProfiles,
@@ -493,7 +501,7 @@ pub async fn prepare_apple_device_signing(
 
     report(
         DeviceSigningPhase::Provisioning,
-        "Provisioning both identities and every profile into the guest keychain",
+        "Provisioning both identities and the project's profiles into the guest keychain",
     );
     let view = provision_with_kit(app, &machine_id, kit).await?;
     let ready = view.signing.as_ref().is_some_and(|signing| {

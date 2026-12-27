@@ -29,7 +29,9 @@ export function describeProjectKind(layout: ProjectLayout): string {
         case 'native-php':
             return `${kind} · a Laravel application inside a native shell`;
         case 'lara-native':
-            return `${kind} · a Laravel Rust application inside a Tauri shell`;
+            return layout.nativeOnly
+                ? `${kind} · a Laravel application on native screens alone`
+                : `${kind} · a Laravel application inside a Tauri shell`;
         default:
             return layout.ios && layout.android
                 ? 'Native Xcode and Gradle projects'
@@ -39,11 +41,31 @@ export function describeProjectKind(layout: ProjectLayout): string {
     }
 }
 
+/** How a LaraNative app is shown on the phone, chosen when its folder is approved. */
+export const nativeOnlyOptions = [
+    {
+        value: 'web',
+        label: 'Web and native screens',
+        description: 'The app has a web view, as most do',
+    },
+    {
+        value: 'native',
+        label: 'Native screens only',
+        description: 'Built without a web view, for an app that opens no web page',
+    },
+];
+
 /** Whether choosing an environment for a build means rebuilding web assets with it. */
 export function hasWebAssets(layout: ProjectLayout | null | undefined): boolean {
-    return (
-        layout?.kind === 'capacitor' || layout?.kind === 'cordova' || layout?.kind === 'lara-native'
-    );
+    switch (layout?.kind) {
+        case 'capacitor':
+        case 'cordova':
+            return true;
+        case 'lara-native':
+            return layout.packageManager !== null && !layout.nativeOnly;
+        default:
+            return false;
+    }
 }
 
 /** The iOS side's one-line description: what Xcode opens and which scheme it builds. */
@@ -82,5 +104,6 @@ export function capacitorLayout(): ProjectLayout {
             script: 'android/app/build.gradle',
             wrapper: true,
         },
+        nativeOnly: false,
     };
 }

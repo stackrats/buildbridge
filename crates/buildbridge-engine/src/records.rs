@@ -448,6 +448,7 @@ pub(crate) fn validated_android_release_directory(
 pub(crate) fn inspect_android_workspace(
     path: &str,
     module: Option<&str>,
+    native_only: bool,
 ) -> Result<StoredAndroidWorkspace, String> {
     let (canonical, local_path) = approved_project_path(path)?;
     let layout = buildbridge_machines::detect_project(
@@ -455,6 +456,7 @@ pub(crate) fn inspect_android_workspace(
         buildbridge_machines::ProjectChoices {
             scheme: None,
             module,
+            native_only,
         },
     )?;
     let android = layout.android.as_ref().ok_or_else(|| {
@@ -465,9 +467,16 @@ pub(crate) fn inspect_android_workspace(
     })?;
     // A script that computes its identifier leaves it unknown; the frameworks that do so keep it
     // in their own configuration, which is the same file their own build reads.
-    let application_id = fs::read_to_string(canonical.join(&android.script))
-        .ok()
-        .and_then(|script| gradle_application_id(&script))
+    let application_id = laranative_app(&canonical, &layout)
+        .and_then(|app| app.identifier)
+        // As Tauri writes it into the Android project.
+        .map(|identifier| identifier.replace('-', "_"))
+        .filter(|identifier| valid_gradle_application_id(identifier))
+        .or_else(|| {
+            fs::read_to_string(canonical.join(&android.script))
+                .ok()
+                .and_then(|script| gradle_application_id(&script))
+        })
         .or_else(|| {
             buildbridge_machines::expo_app_config(&canonical)
                 .and_then(|expo| {
@@ -492,6 +501,59 @@ pub(crate) fn inspect_android_workspace(
         last_build_succeeded: false,
         last_build: None,
         last_source: None,
+    })
+}
+
+fn laranative_app(
+    root: &std::path::Path,
+    layout: &ProjectLayout,
+) -> Option<buildbridge_machines::LaraNativeApp> {
+    (layout.kind == ProjectKind::LaraNative)
+        .then(|| buildbridge_machines::LaraNativeApp::read(root))
+        .flatten()
+}
+
+/// Gives a revision checked out of a LaraNative project the settings its builds need from the
+/// approved folder's `.env`, which is not in the repository. A checkout with one of its own keeps
+/// it.
+pub(crate) fn write_laranative_settings(
+    checkout: &std::path::Path,
+    approved: &str,
+    layout: &ProjectLayout,
+) -> Result<(), String> {
+    let path = checkout.join(".env");
+    if fs::symlink_metadata(&path).is_ok() {
+        return Ok(());
+    }
+    match buildbridge_machines::laranative_phone_env(std::path::Path::new(approved), layout) {
+        Some(settings) => write_restricted_file(&path, settings.as_bytes()),
+        None => Ok(()),
+    }
+}
+
+/// Copies what a LaraNative release was built with from the builder's `native/updates.json` to
+/// the project's own, which `laranative updates publish` reads; a project that does not update
+/// itself has none. Returns what to say about it.
+pub(crate) fn record_laranative_updates(
+    local_path: &str,
+    built: Option<String>,
+    version: &ProjectVersion,
+    android: bool,
+) -> Option<String> {
+    let relative = buildbridge_machines::UPDATES_FILE;
+    let path = std::path::Path::new(local_path).join(relative);
+    let host = fs::read_to_string(&path).ok()?;
+    let updated =
+        buildbridge_machines::record_laranative_release(&host, &built?, version, android)?;
+    Some(match fs::write(&path, updated) {
+        Ok(()) => format!(
+            "Recorded {} in {relative}, for its updates. Commit it with the release.",
+            version.display()
+        ),
+        Err(error) => format!(
+            "Could not record {} in {relative}, so updates cannot be published for it: {error}",
+            version.display()
+        ),
     })
 }
 
@@ -707,6 +769,7 @@ pub(crate) fn save_apple_workspace(
 pub(crate) fn inspect_apple_workspace(
     path: &str,
     scheme: Option<&str>,
+    native_only: bool,
 ) -> Result<StoredAppleWorkspace, String> {
     let (canonical, local_path) = approved_project_path(path)?;
     let layout = buildbridge_machines::detect_project(
@@ -714,6 +777,7 @@ pub(crate) fn inspect_apple_workspace(
         buildbridge_machines::ProjectChoices {
             scheme,
             module: None,
+            native_only,
         },
     )?;
     let ios = layout.ios.as_ref().ok_or_else(|| {
@@ -746,7 +810,8 @@ pub(crate) fn inspect_apple_workspace(
 
 /// The team and the release bundle identifier the project declares: in its Xcode project's
 /// settings when it has one on the host, or in its Expo config when prebuild will write the
-/// project from that.
+/// project from that. A LaraNative app declares them in its settings, which go into its Xcode
+/// project as it is built.
 pub(crate) fn apple_project_identity(
     root: &std::path::Path,
     layout: &ProjectLayout,
@@ -756,6 +821,18 @@ pub(crate) fn apple_project_identity(
         .as_ref()
         .map(|ios| root.join(ios.project_file()))
         .and_then(|path| fs::read_to_string(path).ok());
+    if let Some(app) = laranative_app(root, layout) {
+        let valid = |value: Option<String>| {
+            value.filter(|value| {
+                one_xcode_setting(&format!("VALUE = {value};"), "VALUE").as_ref() == Some(value)
+            })
+        };
+        let project = project_file.unwrap_or_default();
+        return (
+            valid(app.development_team).or_else(|| one_xcode_setting(&project, "DEVELOPMENT_TEAM")),
+            valid(app.identifier).or_else(|| release_bundle_identifier(&project)),
+        );
+    }
     match project_file {
         Some(project) => (
             one_xcode_setting(&project, "DEVELOPMENT_TEAM"),
@@ -781,6 +858,32 @@ pub(crate) fn apple_project_identity(
                 .or_else(|| buildbridge_machines::cordova_widget_id(root)),
         ),
     }
+}
+
+/// Where a LaraNative app says what the native projects of the other kinds do.
+pub(crate) const LARANATIVE_IDENTIFIER_SETTING: &str = "NATIVE_APP_ID in its .env";
+const LARANATIVE_TEAM_SETTING: &str = "bundle.iOS.developmentTeam in its native/tauri.conf.json";
+
+pub(crate) fn undetected_development_team(layout: &ProjectLayout) -> String {
+    let setting = if layout.kind == ProjectKind::LaraNative {
+        LARANATIVE_TEAM_SETTING
+    } else {
+        "DEVELOPMENT_TEAM in Xcode"
+    };
+    format!(
+        "buildbridge could not detect one development team. Re-approve the project after setting {setting}."
+    )
+}
+
+pub(crate) fn undetected_bundle_identifier(layout: &ProjectLayout) -> String {
+    let setting = if layout.kind == ProjectKind::LaraNative {
+        LARANATIVE_IDENTIFIER_SETTING
+    } else {
+        "PRODUCT_BUNDLE_IDENTIFIER in Xcode"
+    };
+    format!(
+        "buildbridge could not detect one release bundle identifier. Re-approve the project after setting {setting}."
+    )
 }
 
 pub(crate) fn xcode_setting_values(project: &str, key: &str) -> Vec<String> {
@@ -1112,6 +1215,84 @@ mod source_record_tests {
         ] {
             assert_eq!(gradle_application_id(script), None, "{script}");
         }
+    }
+
+    #[test]
+    fn a_laranative_app_is_identified_by_its_own_settings() {
+        let root = std::env::temp_dir().join(format!(
+            "buildbridge-laranative-records-{}",
+            std::process::id()
+        ));
+        let approved = root.join("approved");
+        let checkout = root.join("checkout");
+        fs::create_dir_all(approved.join("native")).unwrap();
+        fs::create_dir_all(&checkout).unwrap();
+        let write = |relative: &str, contents: &str| {
+            fs::write(approved.join(relative), contents).unwrap();
+        };
+        write("Cargo.toml", "[package]\nname = \"trail\"\n");
+        write(
+            "native/Cargo.toml",
+            "[package]\nname = \"trail-native\"\n\n[dependencies]\nlaranative-runtime = \"0.3\"\n",
+        );
+        write(
+            "native/tauri.conf.json",
+            r#"{"productName":"trail","identifier":"com.example.old","bundle":{"iOS":{"developmentTeam":"TEAM123456"}}}"#,
+        );
+        write(
+            ".env",
+            "APP_NAME=Trail\nAPP_KEY=server-secret\nNATIVE_APP_ID=com.example.my-trail\n",
+        );
+        let path = approved.to_str().unwrap();
+
+        let apple = inspect_apple_workspace(path, None, false).unwrap();
+        assert_eq!(apple.name, "Trail");
+        assert_eq!(apple.scheme, "trail-native_iOS");
+        assert_eq!(apple.development_team.as_deref(), Some("TEAM123456"));
+        assert_eq!(
+            apple.bundle_identifier.as_deref(),
+            Some("com.example.my-trail")
+        );
+        let android = inspect_android_workspace(path, None, false).unwrap();
+        assert_eq!(
+            android.application_id.as_deref(),
+            Some("com.example.my_trail"),
+            "as Tauri writes it into the Android project"
+        );
+
+        // What it does not say is asked for where a LaraNative app says it.
+        assert!(undetected_development_team(&apple.layout).contains("native/tauri.conf.json"));
+        assert!(undetected_bundle_identifier(&apple.layout).contains("NATIVE_APP_ID"));
+
+        // A checkout of its repository has no .env, and one it does have is left alone.
+        write_laranative_settings(&checkout, path, &apple.layout).unwrap();
+        let written = fs::read_to_string(checkout.join(".env")).unwrap();
+        assert!(written.contains("NATIVE_APP_ID=com.example.my-trail"));
+        assert!(!written.contains("server-secret"), "{written}");
+        fs::write(checkout.join(".env"), "APP_NAME=Theirs\n").unwrap();
+        write_laranative_settings(&checkout, path, &apple.layout).unwrap();
+        assert_eq!(
+            fs::read_to_string(checkout.join(".env")).unwrap(),
+            "APP_NAME=Theirs\n"
+        );
+
+        // Only an app that updates itself has a record to add to.
+        let release = ProjectVersion {
+            version: "1.2.3".to_string(),
+            build: "14".to_string(),
+        };
+        let built = r#"{"builds":{"14":{"version":"1.2.3","android":"abc"}}}"#;
+        let record = || record_laranative_updates(path, Some(built.to_string()), &release, true);
+        assert_eq!(record(), None);
+        write("native/updates.json", r#"{"builds":{}}"#);
+        assert!(record().unwrap().contains("native/updates.json"));
+        assert!(
+            fs::read_to_string(approved.join("native/updates.json"))
+                .unwrap()
+                .contains("abc")
+        );
+        assert_eq!(record(), None, "it is there already");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

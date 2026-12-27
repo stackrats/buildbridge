@@ -7,7 +7,7 @@ import { computed, ref } from 'vue';
 
 import { formatBytes, percent, relativeTime } from '../../../lib/format';
 import { projectPhaseLabel } from '../../../model/phases';
-import { describeProjectKind } from '../../../model/project-layout';
+import { describeProjectKind, nativeOnlyOptions } from '../../../model/project-layout';
 import type { JourneyStep } from '../../../model/steps';
 import { useMachinesStore, type MachineSession } from '../../../stores/machines';
 import { useUi } from '../../../stores/ui';
@@ -43,7 +43,7 @@ const failure = computed(() =>
 // front of the Xcode project from the files it finds, and never runs the project's own tools.
 const requirements = [
     'An Xcode workspace or project with an application target, where the app keeps it',
-    'Capacitor, Cordova, React Native, Expo or Flutter in front of it, or nothing at all',
+    'Capacitor, Cordova, React Native, Expo, Flutter, NativePHP or LaraNative in front of it, or nothing at all',
     'Podfile.lock committed beside the Podfile, when the project uses CocoaPods',
     'The lockfile of the package manager the project installs with, when it has one',
 ];
@@ -73,10 +73,42 @@ const scheme = computed({
     get: () => workspace.value?.scheme ?? '',
     set: (value: string) => {
         if (workspace.value && value && value !== workspace.value.scheme) {
-            void machines.approveWorkspace(session.id, workspace.value.localPath, value);
+            void machines.approveWorkspace(
+                session.id,
+                workspace.value.localPath,
+                value,
+                workspace.value.layout.nativeOnly,
+            );
         }
     },
 });
+
+// A LaraNative app can leave its web view out; choosing approves the same folder again.
+const laraNative = computed(() => workspace.value?.layout.kind === 'lara-native');
+const screens = computed({
+    get: () => (workspace.value?.layout.nativeOnly ? 'native' : 'web'),
+    set: (value: string) => {
+        if (workspace.value && value !== screens.value) {
+            void machines.approveWorkspace(
+                session.id,
+                workspace.value.localPath,
+                workspace.value.scheme,
+                value === 'native',
+            );
+        }
+    },
+});
+
+// Approving the same folder again keeps what was chosen for it.
+function approve(): void {
+    const folder = path.value.trim();
+    void machines.approveWorkspace(
+        session.id,
+        folder,
+        null,
+        folder === workspace.value?.localPath && workspace.value.layout.nativeOnly,
+    );
+}
 
 async function remove(): Promise<void> {
     removeOpen.value = false;
@@ -157,6 +189,11 @@ async function remove(): Promise<void> {
                 <span class="font-mono">.env</span> file, keys, certificates, and profiles.
                 Synchronizing here refreshes that snapshot without building.
             </p>
+            <p v-if="laraNative" class="text-xs leading-5 text-zinc-600 dark:text-zinc-300">
+                This app's name and its <span class="font-mono">NATIVE_</span> and
+                <span class="font-mono">VITE_</span> settings are built into it, so they are copied
+                from its <span class="font-mono">.env</span>. Nothing else in that file is.
+            </p>
 
             <KeyValue
                 v-if="workspace"
@@ -216,7 +253,7 @@ async function remove(): Promise<void> {
 
             <Field
                 :label="workspace ? 'Approve a different folder' : 'Project folder on this host'"
-                hint="Any iOS app: Capacitor, Cordova, React Native, Expo, Flutter, or a plain Xcode project. Drop the folder here or paste its absolute path."
+                hint="Any iOS app: Capacitor, Cordova, React Native, Expo, Flutter, NativePHP, LaraNative, or a plain Xcode project. Drop the folder here or paste its absolute path."
             >
                 <PathField
                     v-model="path"
@@ -228,7 +265,7 @@ async function remove(): Promise<void> {
                 <template #action>
                     <Button
                         :disabled="busy || step.status === 'pending' || !path.trim()"
-                        @click="machines.approveWorkspace(session.id, path.trim())"
+                        @click="approve"
                     >
                         <Spinner
                             v-if="session.operation === 'approve'"
@@ -247,6 +284,17 @@ async function remove(): Promise<void> {
                 <Select
                     v-model="scheme"
                     :options="schemeOptions"
+                    :disabled="busy || step.status === 'pending'"
+                />
+            </Field>
+            <Field
+                v-if="laraNative"
+                label="Screens"
+                hint="Choosing approves the same folder again with it."
+            >
+                <Select
+                    v-model="screens"
+                    :options="nativeOnlyOptions"
                     :disabled="busy || step.status === 'pending'"
                 />
             </Field>

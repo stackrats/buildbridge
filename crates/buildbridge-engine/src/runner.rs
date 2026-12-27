@@ -923,6 +923,7 @@ pub(crate) async fn run_remote_android_release(
                 LogStream::System,
                 format!("Checked out {git_ref} at {commit}"),
             );
+            write_laranative_settings(&checkout, &approved.local_path, &approved.layout)?;
             let inspected = inspect_android_workspace(
                 &checkout.to_string_lossy(),
                 approved
@@ -930,6 +931,7 @@ pub(crate) async fn run_remote_android_release(
                     .android
                     .as_ref()
                     .map(|android| android.module_path.as_str()),
+                approved.layout.native_only,
             )?;
             if inspected.application_id != approved.application_id {
                 return Err(
@@ -981,8 +983,15 @@ pub(crate) async fn run_remote_android_release(
     ensure_remote_active(aborted)?;
     run_android_debug_build(app, payload.machine_id.clone(), false, None, None).await?;
     ensure_remote_active(aborted)?;
-    let released =
-        run_android_signed_release(app, payload.machine_id.clone(), env_set_id, None, None).await?;
+    let released = run_android_signed_release(
+        app,
+        payload.machine_id.clone(),
+        env_set_id,
+        None,
+        None,
+        None,
+    )
+    .await?;
 
     Ok(released.release)
 }
@@ -1067,8 +1076,12 @@ pub(crate) async fn run_remote_apple_archive(
                 format!("Checked out {git_ref} at {commit}"),
             );
 
-            let inspected =
-                inspect_apple_workspace(&checkout.to_string_lossy(), Some(&approved.scheme))?;
+            write_laranative_settings(&checkout, &approved.local_path, &approved.layout)?;
+            let inspected = inspect_apple_workspace(
+                &checkout.to_string_lossy(),
+                Some(&approved.scheme),
+                approved.layout.native_only,
+            )?;
             if inspected.bundle_identifier != approved.bundle_identifier
                 || inspected.development_team != approved.development_team
             {

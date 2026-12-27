@@ -60,7 +60,7 @@ Bring a **Capacitor, Cordova, React Native, Expo, Flutter, NativePHP, or LaraNat
 | Expo | Native projects can be generated in the build environment with `expo prebuild`. |
 | Flutter | Include the platform folders. buildbridge installs a pinned Flutter SDK on first use. |
 | NativePHP | Run `php artisan native:install` locally first. buildbridge builds the generated projects in `nativephp/`. |
-| LaraNative | Approve the app folder with its Cargo workspace and generated Tauri projects in `native/gen`. Install Rust and cargo-tauri 2.13+ on the builder, plus the Android NDK for Android builds. |
+| LaraNative | Nothing. buildbridge installs Rust, Tauri, the Android NDK and the `laranative` command on first use, which generate the native projects. Your app's name and its `NATIVE_` and `VITE_` settings are read from `.env`; the rest of that file stays on your computer. |
 | Native Xcode or Gradle | Include an application target or module. Android uses your Gradle wrapper when present, or a pinned Gradle installation otherwise. |
 
 JavaScript dependencies use the package manager selected by your project's lockfile: pnpm, npm, Yarn, or Bun. CocoaPods runs for iOS projects that use it.
@@ -106,7 +106,7 @@ buildbridge project sync team-mac
 buildbridge build test team-mac --target device_sdk
 buildbridge signing attach team-mac ios-signing
 buildbridge signing provision team-mac
-buildbridge build archive team-mac
+buildbridge build release team-mac
 ```
 
 **Android:** Create an environment and make a debug APK. For the signed release, the example uses existing Android signing credentials with an upload key and the ID `android-signing`.
@@ -121,7 +121,13 @@ buildbridge signing attach android-builder android-signing
 buildbridge build release android-builder --outputs both
 ```
 
-Use `--outputs aab` or `--outputs apk` to export only one Android format. Progress streams to stderr and results go to stdout; add `--json` for structured output. The desktop and CLI prevent concurrent operations on the same machine.
+`build release` makes the signed build on either platform: the archive and IPA on a macOS machine, or the AAB and APK on an Android one. `build archive` still works for macOS machines. Use `--outputs aab` or `--outputs apk` to export only one Android format.
+
+A LaraNative release is built for current phones, which are all 64-bit ARM. Add other processors with `--target`, such as `--target aarch64,armv7` for older phones too. For an app with native screens only, approve it with `--native-only` to leave the web view out.
+
+`buildbridge build upload <machine>` sends the last signed release to its store: the AAB to Google Play as a draft for internal testing, or the IPA to App Store Connect. Connect Google Play to the machine in the desktop first. The draft reaches nobody until you roll it out in Play Console, and App Store Connect offers the IPA to TestFlight once Apple has processed it.
+
+Progress streams to stderr and results go to stdout; add `--json` for structured output. The desktop and CLI prevent concurrent operations on the same machine.
 
 ## Development
 

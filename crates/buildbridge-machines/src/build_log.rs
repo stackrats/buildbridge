@@ -31,10 +31,19 @@ pub(crate) fn apple_platform_progress(value: &str) -> Option<(u64, u64, &'static
     Some((completed_bytes.min(total_bytes), total_bytes, detail))
 }
 
+/// What names a failure on either platform: the Rust compiler's numbered errors, and a package
+/// manager's refusal of a lockfile, which it follows with its help.
+pub(crate) fn shared_build_log_is_diagnostic(normalized: &str) -> bool {
+    normalized.starts_with("error[")
+        || normalized.contains("err_pnpm")
+        || normalized.contains("can only install packages when your package.json")
+}
+
 pub(crate) fn apple_build_log_is_diagnostic(line: &str) -> bool {
     let normalized = line.to_ascii_lowercase();
 
-    normalized.starts_with("error:")
+    shared_build_log_is_diagnostic(&normalized)
+        || normalized.starts_with("error:")
         || normalized.contains(": error:")
         || normalized.starts_with("make: ***")
         || normalized.contains("extconf failed")
@@ -215,9 +224,24 @@ pub(crate) fn phase_detail(phase: AppleProjectPhase) -> &'static str {
     }
 }
 
+/// A line as the log keeps it: without control characters or the colours some tools, Cargo among
+/// them, write even where nobody asked for any.
 pub(crate) fn sanitize_build_log_line(line: &str) -> String {
-    line.chars()
-        .filter(|character| !character.is_control() || matches!(character, '\t'))
+    let mut plain = String::new();
+    let mut characters = line.chars().peekable();
+    while let Some(character) = characters.next() {
+        if character == '\u{1b}' {
+            // An escape, `[`, its parameters, and the letter that says what it does.
+            if characters.next_if_eq(&'[').is_some() {
+                while characters.next_if(|c| matches!(c, ' '..='?')).is_some() {}
+                characters.next_if(|c| matches!(c, '@'..='~'));
+            }
+        } else if !character.is_control() || character == '\t' {
+            plain.push(character);
+        }
+    }
+    plain
+        .chars()
         .take(1_000)
         .collect::<String>()
         .trim()

@@ -847,7 +847,6 @@ pub(crate) async fn ensure_bundle_id(
     name: &str,
 ) -> Result<EnsuredBundleId, String> {
     validate_bundle_identifier(identifier)?;
-    let name = validate_device_name(name)?;
     let now = unix_timestamp()?;
     let token = create_token(key_id, issuer_id, private_key, now)?;
     let client = api_client()?;
@@ -866,6 +865,7 @@ pub(crate) async fn ensure_bundle_id(
         });
     }
 
+    let name = validate_device_name(name)?;
     let response = client
         .post(APP_STORE_CONNECT_BUNDLE_IDS_URL)
         .bearer_auth(&token)

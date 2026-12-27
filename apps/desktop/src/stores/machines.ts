@@ -24,6 +24,7 @@ import type {
     AndroidDeviceRunProgress,
     AndroidDeviceRunResult,
     AndroidReleaseProgress,
+    AndroidArchitecture,
     AndroidReleaseOutputs,
     ProjectVersionInput,
     AppleArchiveProgress,
@@ -1052,15 +1053,23 @@ export function useMachinesStore() {
                 },
             );
         },
-        /** `choice` is the scheme on a macOS machine and the application module on an Android one. */
-        approveWorkspace: (id: string, path: string, choice: string | null = null) =>
+        /**
+         * `choice` is the scheme on a macOS machine and the application module on an Android one;
+         * `nativeOnly` builds a LaraNative app without its web view.
+         */
+        approveWorkspace: (
+            id: string,
+            path: string,
+            choice: string | null = null,
+            nativeOnly = false,
+        ) =>
             runOperation(
                 id,
                 'approve',
                 () =>
                     androidMachine(id)
-                        ? useBackend().approveAndroidWorkspace(id, path, choice)
-                        : useBackend().approveWorkspace(id, path, choice),
+                        ? useBackend().approveAndroidWorkspace(id, path, choice, nativeOnly)
+                        : useBackend().approveWorkspace(id, path, choice, nativeOnly),
                 { finished: 'Project approved. Nothing has been copied yet.' },
             ),
         clearWorkspace: (id: string) =>
@@ -1130,6 +1139,7 @@ export function useMachinesStore() {
             envSetId: string | null,
             outputs: AndroidReleaseOutputs = 'both',
             version: ProjectVersionInput | null = null,
+            architectures: AndroidArchitecture[] | null = null,
         ) => {
             const target = session(id);
             target.androidRelease = null;
@@ -1137,7 +1147,7 @@ export function useMachinesStore() {
             return runOperation(
                 id,
                 'release',
-                () => useBackend().runAndroidRelease(id, envSetId, outputs, version),
+                () => useBackend().runAndroidRelease(id, envSetId, outputs, version, architectures),
                 {
                     started: `Building the signed ${androidOutputLabel[outputs]}`,
                     finished: (result) =>

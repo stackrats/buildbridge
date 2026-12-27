@@ -48,7 +48,7 @@ enum Command {
     /// The project: approve a folder and synchronize it into the machine.
     #[command(subcommand)]
     Project(ProjectCommand),
-    /// Builds: the unsigned test build and the signed archive.
+    /// Builds: the unsigned test build and the signed release.
     #[command(subcommand)]
     Build(BuildCommand),
     /// Signing credentials and provisioning.
@@ -229,8 +229,8 @@ enum XcodeCommand {
 #[derive(Subcommand)]
 enum ProjectCommand {
     /// Approve a project folder: its iOS project for a macOS machine, its Android project for
-    /// an Android one. Capacitor, Cordova, React Native, Expo, Flutter and plain Xcode or
-    /// Gradle projects are recognised from their files.
+    /// an Android one. Capacitor, Cordova, React Native, Expo, Flutter, LaraNative and plain
+    /// Xcode or Gradle projects are recognised from their files.
     Approve {
         machine: String,
         path: String,
@@ -241,6 +241,10 @@ enum ProjectCommand {
         /// `:app` (Android machines).
         #[arg(long)]
         module: Option<String>,
+        /// Build a LaraNative app without its web view, as `laranative build --native-only`
+        /// does.
+        #[arg(long)]
+        native_only: bool,
     },
     Sync {
         machine: String,
@@ -269,32 +273,39 @@ enum BuildCommand {
         #[arg(long)]
         build: Option<String>,
     },
-    /// The signed archive and IPA, on a macOS machine.
-    Archive {
-        machine: String,
-        #[arg(long)]
-        env: Option<String>,
-        /// Set the marketing version, in the project and in this archive.
-        #[arg(long)]
-        version: Option<String>,
-        /// Set the build number, in the project and in this archive.
-        #[arg(long)]
-        build: Option<String>,
-    },
-    /// The selected signed Android release artifacts (both by default).
+    /// The signed release: the archive and IPA on a macOS machine, or the AAB and APK on an
+    /// Android one.
+    ///
+    /// `build archive` still works on macOS machines, as an alias.
+    #[command(alias = "archive")]
     Release {
         machine: String,
         #[arg(long)]
         env: Option<String>,
-        #[arg(long, default_value = "both", value_parser = ["both", "aab", "apk"])]
-        outputs: String,
-        /// Set the version name, in the project and in this release.
+        /// Android machines only: both, aab or apk (both by default).
+        #[arg(long, value_parser = ["both", "aab", "apk"])]
+        outputs: Option<String>,
+        /// Android releases of LaraNative apps only: the processors to build for, separated by
+        /// commas. aarch64, every current phone, unless this says otherwise; armv7 is older
+        /// 32-bit phones, and x86_64 and i686 are emulators and Chromebooks.
+        #[arg(
+            long,
+            value_name = "PROCESSORS",
+            value_delimiter = ',',
+            value_parser = ["aarch64", "armv7", "x86_64", "i686"]
+        )]
+        target: Vec<String>,
+        /// Set the version (marketing version or version name), in the project and this release.
         #[arg(long)]
         version: Option<String>,
-        /// Set the version code, in the project and in this release.
+        /// Set the build number (or version code), in the project and this release.
         #[arg(long)]
         build: Option<String>,
     },
+    /// Send the last signed release to its store: the AAB to Google Play, as a draft on the
+    /// internal testing track that reaches nobody until you roll it out in Play Console, or the
+    /// IPA to App Store Connect, which offers it to TestFlight once Apple has processed it.
+    Upload { machine: String },
     /// Ask the store which build numbers it already holds for this app.
     Check {
         machine: String,
@@ -460,6 +471,8 @@ impl EventSink for Printer {
                 .map(|value| format!(" · {value}"))
                 .unwrap_or_default();
             self.line(format!("{}{percent}{detail}", phase.replace('_', " ")));
+        } else if let Some(detail) = payload.get("detail").and_then(Value::as_str) {
+            self.line(detail.to_string());
         }
         if let Some(line) = payload.get("logLine").and_then(Value::as_str) {
             self.line(format!("  {line}"));
@@ -1355,6 +1368,7 @@ async fn run(cli: Cli) -> Result<(), String> {
             path,
             scheme,
             module,
+            native_only,
         }) => {
             if machine_is_android(engine, &machine).await? {
                 report(
@@ -1362,7 +1376,7 @@ async fn run(cli: Cli) -> Result<(), String> {
                     &e::approve_android_workspace(
                         engine,
                         machine,
-                        input(json!({ "path": path, "module": module }))?,
+                        input(json!({ "path": path, "module": module, "nativeOnly": native_only }))?,
                     )
                     .await?,
                     |view| {
@@ -1381,7 +1395,7 @@ async fn run(cli: Cli) -> Result<(), String> {
                     &e::approve_apple_workspace(
                         engine,
                         machine,
-                        input(json!({ "path": path, "scheme": scheme }))?,
+                        input(json!({ "path": path, "scheme": scheme, "nativeOnly": native_only }))?,
                     )
                     .await?,
                     |view| {
@@ -1529,74 +1543,150 @@ async fn run(cli: Cli) -> Result<(), String> {
             machine,
             env,
             outputs,
+            target,
             version,
             build,
-        }) => report(
-            json,
-            &on_machine(
-                engine,
-                &machine,
-                e::run_android_signed_release(
-                    engine,
-                    machine.clone(),
-                    env,
-                    Some(input(json!(outputs))?),
-                    version_input(version, build)?,
-                ),
-            )
-            .await?,
-            |result| {
-                let release = &result["release"];
-                println!(
-                    "{} {} ({}) · key {} · certificate {}",
+        }) => {
+            if machine_is_android(engine, &machine).await? {
+                report(
+                    json,
+                    &on_machine(
+                        engine,
+                        &machine,
+                        e::run_android_signed_release(
+                            engine,
+                            machine.clone(),
+                            env,
+                            Some(input(json!(outputs.as_deref().unwrap_or("both")))?),
+                            version_input(version, build)?,
+                            Some(input(json!(target))?),
+                        ),
+                    )
+                    .await?,
+                    |result| {
+                        let release = &result["release"];
+                        println!(
+                            "{} {} ({}) · key {} · certificate {}",
+                            text(&release["applicationId"]),
+                            text(&release["versionName"]),
+                            text(&release["versionCode"]),
+                            text(&release["keyAlias"]),
+                            text(&release["certificateSha256"])
+                        );
+                        for (field, label) in [("aab", "AAB"), ("apk", "APK")] {
+                            if !release[field].is_null() {
+                                println!(
+                                    "{label}: {} ({:.2} MB)",
+                                    text(&release[field]["path"]),
+                                    release[field]["bytes"].as_f64().unwrap_or(0.0) / 1_000_000.0
+                                );
+                            }
+                        }
+                    },
+                )
+            } else {
+                if outputs.is_some() {
+                    return Err("--outputs is only available for Android releases.".into());
+                }
+                if !target.is_empty() {
+                    return Err("--target is only available for Android releases.".into());
+                }
+                report(
+                    json,
+                    &on_machine(
+                        engine,
+                        &machine,
+                        e::run_apple_signed_archive(
+                            engine,
+                            machine.clone(),
+                            env,
+                            version_input(version, build)?,
+                        ),
+                    )
+                    .await?,
+                    |result| {
+                        let archive = &result["archive"];
+                        println!(
+                            "{} ({}) · IPA {:.2} MB · archive {:.1} MB",
+                            text(&archive["marketingVersion"]),
+                            text(&archive["buildNumber"]),
+                            archive["ipa"]["bytes"].as_f64().unwrap_or(0.0) / 1_000_000.0,
+                            archive["archive"]["bytes"].as_f64().unwrap_or(0.0) / 1_000_000.0
+                        );
+                        println!("IPA: {}", text(&archive["ipa"]["path"]));
+                        println!("Archive: {}", text(&archive["archive"]["path"]));
+                    },
+                )
+            }
+        }
+        Command::Build(BuildCommand::Upload { machine }) => {
+            let view = serde_json::to_value(e::get_machine(engine, machine.clone()).await?)
+                .map_err(|error| error.to_string())?;
+            if machine_is_android(engine, &machine).await? {
+                let release = &view["android"]["release"];
+                let sha256 = release["aab"]["sha256"].as_str().ok_or_else(|| {
+                    "There is no signed AAB to upload. Run `buildbridge build release` first."
+                        .to_string()
+                })?;
+                eprintln!(
+                    "Uploading {} {} ({}) to Google Play",
                     text(&release["applicationId"]),
                     text(&release["versionName"]),
-                    text(&release["versionCode"]),
-                    text(&release["keyAlias"]),
-                    text(&release["certificateSha256"])
+                    text(&release["versionCode"])
                 );
-                for (field, label) in [("aab", "AAB"), ("apk", "APK")] {
-                    if !release[field].is_null() {
+                report(
+                    json,
+                    &on_machine(
+                        engine,
+                        &machine,
+                        e::upload_google_play(engine, machine.clone(), sha256.to_string()),
+                    )
+                    .await?,
+                    |upload| {
                         println!(
-                            "{label}: {} ({:.2} MB)",
-                            text(&release[field]["path"]),
-                            release[field]["bytes"].as_f64().unwrap_or(0.0) / 1_000_000.0
-                        );
-                    }
-                }
-            },
-        ),
-        Command::Build(BuildCommand::Archive {
-            machine,
-            env,
-            version,
-            build,
-        }) => report(
-            json,
-            &on_machine(
-                engine,
-                &machine,
-                e::run_apple_signed_archive(
-                    engine,
-                    machine.clone(),
-                    env,
-                    version_input(version, build)?,
-                ),
-            )
-            .await?,
-            |result| {
-                let archive = &result["archive"];
-                println!(
-                    "{} ({}) · IPA {:.2} MB · archive {:.1} MB",
+                            "Uploaded {} ({}) as a {} on Google Play's {} track. Review it and roll it out in Play Console.",
+                            text(&upload["packageName"]),
+                            text(&upload["versionCode"]),
+                            text(&upload["status"]),
+                            text(&upload["track"])
+                        )
+                    },
+                )
+            } else {
+                let archive = &view["archive"];
+                let sha256 = archive["ipa"]["sha256"].as_str().ok_or_else(|| {
+                    "There is no signed IPA to upload. Run `buildbridge build release` first."
+                        .to_string()
+                })?;
+                eprintln!(
+                    "Uploading {} ({}) to App Store Connect",
                     text(&archive["marketingVersion"]),
-                    text(&archive["buildNumber"]),
-                    archive["ipa"]["bytes"].as_f64().unwrap_or(0.0) / 1_000_000.0,
-                    archive["archive"]["bytes"].as_f64().unwrap_or(0.0) / 1_000_000.0
+                    text(&archive["buildNumber"])
                 );
-                println!("IPA: {}", text(&archive["ipa"]["path"]));
-                println!("Archive: {}", text(&archive["archive"]["path"]));
-            },
-        ),
+                on_machine(
+                    engine,
+                    &machine,
+                    e::upload_apple_archive(engine, machine.clone(), sha256.to_string()),
+                )
+                .await?;
+                report(
+                    json,
+                    &json!({
+                        "store": "app_store_connect",
+                        "marketingVersion": archive["marketingVersion"],
+                        "buildNumber": archive["buildNumber"],
+                        "sha256": sha256,
+                    }),
+                    |upload| {
+                        println!(
+                            "Uploaded {} ({}) to App Store Connect. Apple takes a few minutes to process it.",
+                            text(&upload["marketingVersion"]),
+                            text(&upload["buildNumber"])
+                        )
+                    },
+                )
+            }
+        }
         Command::Build(BuildCommand::Check { machine, version }) => report(
             json,
             &e::check_store_builds(
@@ -2169,6 +2259,34 @@ mod tests {
         }
         assert!(
             Cli::try_parse_from(["buildbridge", "build", "release", "android", "--allow-http"])
+                .is_err()
+        );
+    }
+    #[test]
+    fn release_is_the_signed_build_on_both_platforms_and_archive_still_works() {
+        for (verb, outputs) in [("release", None), ("archive", None)] {
+            let cli = Cli::try_parse_from(["buildbridge", "build", verb, "team-mac"]).unwrap();
+            assert!(matches!(
+                cli.command,
+                Command::Build(BuildCommand::Release { machine, outputs: o, .. })
+                    if machine == "team-mac" && o == outputs
+            ));
+        }
+        let cli = Cli::try_parse_from([
+            "buildbridge",
+            "build",
+            "release",
+            "android-builder",
+            "--outputs",
+            "aab",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Build(BuildCommand::Release { outputs, .. }) if outputs.as_deref() == Some("aab")
+        ));
+        assert!(
+            Cli::try_parse_from(["buildbridge", "build", "release", "x", "--outputs", "ipa"])
                 .is_err()
         );
     }

@@ -37,7 +37,7 @@ pub enum ProjectKind {
     /// A Laravel application bundled with a statically compiled PHP inside a Swift or Kotlin
     /// shell, which `php artisan native:install` writes into `nativephp/`.
     NativePhp,
-    /// Laravel Rust inside LaraNative's generated Tauri mobile projects.
+    /// A Laravel Rust or Laravel Go app inside LaraNative's generated Tauri mobile projects.
     LaraNative,
     /// An Xcode or Gradle project with nothing in front of it.
     Native,
@@ -209,9 +209,22 @@ pub struct ProjectLayout {
     pub package_manager: Option<PackageManager>,
     pub ios: Option<IosProject>,
     pub android: Option<AndroidProject>,
+    /// Whether a LaraNative app is built without its web view, for one that never opens one.
+    #[serde(default)]
+    pub native_only: bool,
 }
 
 impl ProjectLayout {
+    /// Whether this project's builds install JavaScript dependencies, and so need Node.
+    pub fn uses_javascript(&self) -> bool {
+        self.kind.uses_javascript() && self.package_manager.is_some() && !self.native_only
+    }
+
+    /// Whether this project's builds produce web assets that an environment changes.
+    pub fn has_web_assets(&self) -> bool {
+        self.kind.has_web_assets() && self.package_manager.is_some() && !self.native_only
+    }
+
     /// The layout every project had before detection existed: a Capacitor project with pnpm,
     /// its iOS platform at `ios/App`, its Android platform at `android`.
     pub fn capacitor_default() -> Self {
@@ -237,6 +250,7 @@ impl ProjectLayout {
                 script: "android/app/build.gradle".to_string(),
                 wrapper: true,
             }),
+            native_only: false,
         }
     }
 
@@ -260,16 +274,21 @@ impl ProjectLayout {
                 android.module_path
             ));
         }
+        if self.native_only {
+            parts.push("native only".to_string());
+        }
         parts.join(" · ")
     }
 }
 
 /// What the person chose where the project offers more than one: a scheme, an application
-/// module. Names that match nothing are refused rather than guessed around.
+/// module. Names that match nothing are refused rather than guessed around. A LaraNative app can
+/// also be built without its web view.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ProjectChoices<'a> {
     pub scheme: Option<&'a str>,
     pub module: Option<&'a str>,
+    pub native_only: bool,
 }
 
 /// Reads the folder and names what it holds. A folder with neither an Xcode nor a Gradle
@@ -289,6 +308,15 @@ pub fn detect_project(root: &Path, choices: ProjectChoices<'_>) -> Result<Projec
         composer: composer.as_ref(),
         pubspec: pubspec.as_deref(),
     });
+    if choices.native_only && kind != ProjectKind::LaraNative {
+        return Err("Only a LaraNative app can be built without its web view.".to_string());
+    }
+    if choices.native_only && !crate::laranative::offers_native_only(root) {
+        return Err(
+            "This app cannot be built without its web view: native/Cargo.toml has no native-only feature."
+                .to_string(),
+        );
+    }
     let package_manager = package
         .as_ref()
         .filter(|_| kind.uses_javascript())
@@ -310,17 +338,25 @@ pub fn detect_project(root: &Path, choices: ProjectChoices<'_>) -> Result<Projec
         ios = ios.or(predicted_ios);
         android = android.or(predicted_android);
     }
+    // LaraNative names an app in its settings, and its package is often the frontend's.
+    let app = (kind == ProjectKind::LaraNative)
+        .then(|| crate::laranative::LaraNativeApp::read(root))
+        .flatten();
     if ios.is_none() && android.is_none() {
         return Err(crate::frameworks::framework(kind)
             .missing_native
             .to_string());
     }
 
-    let name = package
-        .as_ref()
-        .and_then(|package| package.get("name"))
-        .and_then(serde_json::Value::as_str)
-        .map(str::to_string)
+    let name = app
+        .and_then(|app| app.name)
+        .or_else(|| {
+            package
+                .as_ref()
+                .and_then(|package| package.get("name"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string)
+        })
         .or_else(|| pubspec.as_deref().and_then(yaml_top_level_value_of("name")))
         .or_else(|| {
             composer
@@ -354,6 +390,7 @@ pub fn detect_project(root: &Path, choices: ProjectChoices<'_>) -> Result<Projec
         package_manager,
         ios,
         android,
+        native_only: choices.native_only,
     })
 }
 
@@ -563,7 +600,9 @@ fn detect_ios(
     let Some((directory, found)) = candidates
         .into_iter()
         .filter(|directory| directory.is_dir())
-        .find_map(|directory| find_xcode_container(&directory).map(|found| (directory, found)))
+        .find_map(|directory| {
+            find_xcode_container(&directory, kind).map(|found| (directory, found))
+        })
     else {
         return Ok(None);
     };
@@ -635,10 +674,7 @@ fn detect_ios(
                 )
             })?,
     };
-    let podfile_dir = directory
-        .join("Podfile")
-        .is_file()
-        .then(|| relative(&directory));
+    let podfile_dir = read_podfile(&directory, kind).map(|_| relative(&directory));
     let podfile_locked = directory.join("Podfile.lock").is_file();
 
     Ok(Some(IosProject {
@@ -661,9 +697,19 @@ struct FoundContainer {
     project: String,
 }
 
+/// The Podfile a build installs, when a directory has one. Tauri leaves one that asks for no pod
+/// beside every project it generates.
+fn read_podfile(directory: &Path, kind: ProjectKind) -> Option<String> {
+    fs::read_to_string(directory.join("Podfile"))
+        .ok()
+        .filter(|podfile| {
+            kind != ProjectKind::LaraNative || crate::laranative::podfile_has_pods(podfile)
+        })
+}
+
 /// The workspace or project in one directory, preferring a workspace, and the workspace
 /// CocoaPods will write when a Podfile sits beside a bare project.
-fn find_xcode_container(directory: &Path) -> Option<FoundContainer> {
+fn find_xcode_container(directory: &Path, kind: ProjectKind) -> Option<FoundContainer> {
     let mut workspaces = Vec::new();
     let mut projects = Vec::new();
     for entry in fs::read_dir(directory).ok()?.flatten() {
@@ -710,7 +756,7 @@ fn find_xcode_container(directory: &Path) -> Option<FoundContainer> {
             project,
         });
     }
-    let podfile = fs::read_to_string(directory.join("Podfile")).ok();
+    let podfile = read_podfile(directory, kind);
     let project = podfile
         .as_deref()
         .and_then(|podfile| podfile_setting(podfile, "project"))
@@ -1302,7 +1348,7 @@ mod tests {
         fixture.write("Cargo.toml", "[package]\nname = \"my-app\"\n");
         fixture.write(
             "native/Cargo.toml",
-            "[dependencies]\nlaranative-runtime = \"0.1\"\n",
+            "[package]\nname = \"my-app-native\"\n\n[dependencies]\nlaranative-runtime = \"0.3\"\n",
         );
         fixture.write("native/tauri.conf.json", "{}");
         fixture.write(
@@ -1321,6 +1367,98 @@ mod tests {
             "native/gen/apple/App.xcodeproj"
         );
         assert_eq!(layout.android.unwrap().root, "native/gen/android");
+    }
+
+    #[test]
+    fn a_laranative_project_is_recognised_before_its_shells_are_generated() {
+        let fixture = Fixture::new();
+        fixture.write("go.mod", "module example.com/trail\n");
+        fixture.write(
+            "native/Cargo.toml",
+            "[package]\nname = \"trail_native\"\n\n[features]\nnative-only = []\n\n[dependencies]\nlaranative-runtime = { version = \"0.3\" }\n",
+        );
+        fixture.write(
+            "native/tauri.conf.json",
+            r#"{"productName":"trail","identifier":"com.example.trail"}"#,
+        );
+        fixture.write(".env", "APP_NAME=\"Trail Builds\"\n");
+
+        let layout = detect_project(&fixture.0, ProjectChoices::default()).unwrap();
+        assert_eq!(layout.kind, ProjectKind::LaraNative);
+        assert_eq!(layout.name, "Trail Builds");
+        assert_eq!(layout.package_manager, None);
+        assert!(!layout.uses_javascript());
+        assert!(!layout.has_web_assets());
+        let ios = layout.ios.clone().unwrap();
+        assert_eq!(ios.project, "native/gen/apple/trail-native.xcodeproj");
+        assert_eq!(ios.scheme, "trail-native_iOS");
+        assert_eq!(ios.podfile_dir, None);
+        let android = layout.android.clone().unwrap();
+        assert_eq!(android.root, "native/gen/android");
+        assert_eq!(android.module_path, ":app");
+        crate::recipes::validate_layout(&layout).unwrap();
+
+        let choices = |scheme, module, native_only| ProjectChoices {
+            scheme,
+            module,
+            native_only,
+        };
+        assert!(detect_project(&fixture.0, choices(Some("trail-native_iOS"), None, false)).is_ok());
+        assert!(detect_project(&fixture.0, choices(Some("App"), None, false)).is_err());
+        assert!(detect_project(&fixture.0, choices(None, Some(":wear"), false)).is_err());
+
+        // A frontend makes it a JavaScript project, unless it is built without a web view.
+        fixture.write("package.json", r#"{"name":"frontend"}"#);
+        fixture.write("package-lock.json", "{}");
+        let web = detect_project(&fixture.0, ProjectChoices::default()).unwrap();
+        assert!(web.uses_javascript() && web.has_web_assets());
+        let native = detect_project(&fixture.0, choices(None, None, true)).unwrap();
+        assert!(native.native_only);
+        assert!(!native.uses_javascript() && !native.has_web_assets());
+        assert!(
+            native.describe().ends_with("native only"),
+            "{}",
+            native.describe()
+        );
+
+        fixture.write(
+            "native/Cargo.toml",
+            "[package]\nname = \"trail-native\"\n\n[dependencies]\nlaranative-runtime = \"0.3\"\n",
+        );
+        let error = detect_project(&fixture.0, choices(None, None, true)).unwrap_err();
+        assert!(error.contains("native-only feature"), "{error}");
+    }
+
+    #[test]
+    fn the_podfile_tauri_leaves_beside_its_project_is_not_installed() {
+        let fixture = Fixture::new();
+        fixture.write("Cargo.toml", "[package]\nname = \"my-app\"\n");
+        fixture.write(
+            "native/Cargo.toml",
+            "[package]\nname = \"my-app-native\"\n\n[dependencies]\nlaranative-runtime = \"0.3\"\n",
+        );
+        fixture.write("native/tauri.conf.json", "{}");
+        xcode_project(&fixture, "native/gen/apple", "App", true);
+        fixture.write(
+            "native/gen/apple/Podfile",
+            "target 'App_iOS' do\nplatform :ios, '14.0'\n  # Pods for App_iOS\nend\n",
+        );
+        let ios = detect_project(&fixture.0, ProjectChoices::default())
+            .unwrap()
+            .ios
+            .unwrap();
+        assert_eq!(ios.container, "native/gen/apple/App.xcodeproj");
+        assert_eq!(ios.podfile_dir, None);
+
+        fixture.write(
+            "native/gen/apple/Podfile",
+            "target 'App_iOS' do\n  pod 'GoogleMLKit/BarcodeScanning'\nend\n",
+        );
+        let ios = detect_project(&fixture.0, ProjectChoices::default())
+            .unwrap()
+            .ios
+            .unwrap();
+        assert_eq!(ios.podfile_dir.as_deref(), Some("native/gen/apple"));
     }
 
     #[test]
@@ -1380,6 +1518,7 @@ mod tests {
             ProjectChoices {
                 scheme: Some("Other"),
                 module: None,
+                native_only: false,
             },
         )
         .unwrap_err();
@@ -1437,6 +1576,7 @@ mod tests {
             ProjectChoices {
                 scheme: Some("Nope"),
                 module: None,
+                native_only: false,
             },
         )
         .unwrap_err();
@@ -1471,6 +1611,7 @@ mod tests {
             ProjectChoices {
                 scheme: None,
                 module: Some("apps/tv"),
+                native_only: false,
             },
         )
         .unwrap();
@@ -1480,6 +1621,7 @@ mod tests {
             ProjectChoices {
                 scheme: None,
                 module: Some(":core"),
+                native_only: false,
             },
         )
         .unwrap_err();

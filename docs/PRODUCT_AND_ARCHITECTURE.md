@@ -151,6 +151,8 @@ The engine crate owns, on behalf of whichever client holds it:
 
 Its clients are thin. The Tauri desktop owns the window, the tray, the native file pickers, and forwarding the engine's events to the webview; the `buildbridge` command line owns rendering results and progress in a terminal and turning Ctrl-C into a cancellation. Both build the engine on the same directories, so they see the same machines, and the engine's per-machine lock keeps them from running one machine at once. A daemon, when one is wanted, would serve the same engine over a socket.
 
+The command line names what the person wants, not what each platform calls it. `build test` and `build release` work on any machine and pick the macOS or Android operation from the machine's platform, so a signed build is `build release` whether it ends in an IPA or an AAB. `build archive` stays as a hidden alias for scripts written before the rename. The wire protocol keeps its platform-specific kinds, `apple_archive` and `android_release`, because runners and the control plane already speak them.
+
 The engine is the primary control-plane client even when a build runs in a guest. For the first workflow, it claims the job and delegates the typed operation over the pinned SSH bridge. A separately paired guest agent remains a later optimization, not a requirement for the first signed build.
 
 ### Shared Rust crates
@@ -264,7 +266,7 @@ The desktop presents the project workflow as the first two steps of a machine's 
 1. **Set up the project** — paste or drop the local project folder. Approval is read-only and does not copy source. The step also holds the snapshot: a bounded, checksummed archive streamed through the authenticated, host-key-pinned SSH bridge, made by every build of the latest source and, on demand, by the step's own synchronize. The progress display reports source inspection, bytes transferred, and guest extraction.
 2. **Run the unsigned test build** — prepare pinned guest tools, install the project's dependencies with the package manager it locks with, build the web assets and run the framework's own preparation for the kinds that have them (`cap sync`, `cordova prepare`, `expo prebuild`, Flutter's project configuration), resolve pods where the Podfile is against a committed lock, and compile the approved scheme with signing disabled. The target is a choice: the **device SDK** by default, which ships inside Xcode and is what the signed archive and the phone build compile against, so nothing is downloaded; or the **iOS Simulator**, the only target that can run on screen inside the guest, for which Apple's iOS Simulator platform is installed first when the selected Xcode has no compatible runtime. The guest diagnostics report which runtime is installed, so the choice is labelled with its cost before it is made. Live phase and bounded log output remain visible in the desktop UI. The multi-gigabyte Apple platform download is a one-time persistent guest operation with measured byte/percentage progress and a distinct install/register state. Remote builds queued from the control plane always use the device SDK. The guest runs one durable smoke-build job at a time, so repeating the build action after a desktop restart or development hot reload reattaches to its log instead of starting a duplicate build. If resolving the native dependencies requires CocoaPods to refresh a committed `Podfile.lock`, that change remains guest-only and is reported clearly rather than silently modifying the host project. `pod install` never moves a version the lock pins, so when a plugin upgrade on the host asks for a pod the committed lock holds at an older version, it stops and names that pod rather than refreshing anything; the guest then does what CocoaPods advises, `pod update` for exactly the pods named, in the guest only, and the lock change is reported the same way. Capacitor's `cap sync ios` runs `pod install` itself after rewriting the Podfile's plugin block, with no switch to leave it out, so it is pointed at `/usr/bin/true` and CocoaPods runs once, in buildbridge's own phase. Because a host without a Mac cannot regenerate the lock itself, the step offers **Adopt the guest's Podfile.lock**: it copies the lock CocoaPods wrote in the guest into the approved project (the previous copy is kept beside the machine's records), lists each repinned pod, and lifts the archive's drift block, since the test build that just passed compiled with exactly that lock. Committing it in the project stays the user's.
 
-The first implementation caps an approved snapshot at 50,000 files and 2 GiB before compression. It excludes Git metadata, `node_modules`, generated native/web output, dependency stores, common IDE/cache directories, every `.env` variant, package-manager authentication files, SSH material, private keys, certificates, provisioning profiles, and App Store Connect keys. It rejects included symlinks and non-regular files. The archive checksum and source counts are retained in the local workspace record; removing approval does not modify the host project.
+The first implementation caps an approved snapshot at 50,000 files and 2 GiB before compression. It excludes Git metadata, `node_modules`, generated native/web output, dependency stores, common IDE/cache directories, every `.env` variant, package-manager authentication files, SSH material, private keys, certificates, provisioning profiles, and App Store Connect keys. A LaraNative app's name and its `NATIVE_` and `VITE_` settings are the one exception: they are built into the app, so those lines alone are sent beside the snapshot. It rejects included symlinks and non-regular files. The archive checksum and source counts are retained in the local workspace record; removing approval does not modify the host project.
 
 For this local acceptance slice, the guest target is the single managed path `~/BuildBridge/workspaces/active`; replacement is staged and validated before the previous snapshot is removed. The control-plane build workflow must evolve this into an opaque workspace ID plus fresh per-build directories, source/dirty-state fingerprints, cleanup policy, cancellation, and recipe-controlled workspace/scheme selection.
 
@@ -1447,18 +1449,59 @@ The following decisions should be treated as settled until this document is deli
     shell that is there, and running the install inside the machine would need a pinned PHP and
     Composer, which is the next step if anyone wants a build from a bare checkout.
 
-    **LaraNative.** A Rust application with a Tauri shell that depends on `laranative-runtime`
-    can use the generated `native/gen/apple` and `native/gen/android` projects for BuildBridge
-    jobs. Generate the platforms before approving the application. Approve a self-contained
-    folder with its Cargo workspace and any local dependencies inside it. The builder must
-    have rustup and cargo-tauri 2.13, with the Android NDK on Android builders. The recipes add
-    the platform Rust targets. Android builds use Tauri's bundler, then BuildBridge signs and
-    verifies the requested APK and AAB. On iOS, the Tauri CLI's build session stays open while
-    BuildBridge drives Xcode. Android versions come from Tauri's configuration. Snapshots retain the shell's
-    `native/dist` assets and exclude local signing files, compiler outputs, and Tauri's
-    transient build session. The signing flow uses the application's own bundle IDs and credentials.
-    The Waypoint Android smoke test built a four-ABI debug APK and a test-signed ARM64 and
-    x86-64 APK and AAB. The signed APK opened its native Places screen in airplane mode.
+    **LaraNative (rewritten 2026-12-27).** A Laravel Rust or Laravel Go app with a Tauri shell in
+    `native/` that depends on `laranative-runtime`. Its own `laranative` command writes the app's
+    name, identifier and version into that shell from its `.env`, generates
+    `native/gen/android` and `native/gen/apple`, and brings the plugins, permissions, icons and
+    launch screen up to date before every build, so buildbridge repeats none of that. The recipe
+    runs `laranative build` with a stand-in for `cargo` that passes everything on but the last
+    step, Tauri's own build, which buildbridge then runs itself because signing and Xcode are
+    its. A folder is approved whether or not its native projects are generated: Tauri names them
+    after the shell's package, so they are predicted. Four things follow from the app being
+    compiled from its settings and from Rust:
+
+    - **Settings.** `.env` never travels, but `APP_NAME`, `NATIVE_*` and `VITE_*` are built into
+      the app. Those lines are picked out on the host, with what a `VITE_` value refers to filled
+      in, and sent as the workspace's only `.env`; the log of every sync says so. A build from a
+      Git revision gets them from the approved folder.
+    - **Version.** One version covers both stores. It is read and written in `.env` when
+      `NATIVE_APP_VERSION` is there and in `tauri.conf.json` otherwise, and the build number
+      follows the version unless the app sets `NATIVE_APP_VERSION_CODE`.
+    - **Processors.** The Rust is compiled for each. A release is for `aarch64` and a debug build
+      for emulators too, as LaraNative's own are; `--target` and the release step choose others.
+    - **Updates.** An app that updates itself keeps which code each release was built with in
+      `native/updates.json`. The builder's copy gains the release, and that entry alone is copied
+      back to the project.
+
+    The toolchain is installed on first use, pinned by SHA-256: rustup, `cargo-tauri`, the NDK or
+    XcodeGen, Go for a Laravel Go app, and `laranative` itself, or the app's own newer version of
+    it. The owner's own Mac uses what is installed there. Xcode compares configuration and target
+    names whole, and Tauri's differ from every other project's: the configurations are `debug` and
+    `release`, and a target is named after a Rust package, hyphen included, which the
+    target-scoped signing settings ask Xcode to spell as an identifier. A Tauri shell that is not
+    a Laravel app's is built as it is, and generated by Tauri alone when it has not been.
+
+    Signing uses the application's own bundle IDs and credentials. Tauri gives Debug and Release
+    one identifier, so preparing a phone registers that one with the team when Apple doesn't have
+    it yet. A signing kit can hold profiles for several apps, and provisioning takes the ones for
+    the approved workspace.
+
+    Five things only real builds showed. LaraNative wants an Android platform with a whole number
+    installed before it starts, so one is, though Gradle brings 37.0 itself. Tauri compiles for
+    the Simulator for the Mac's own processor alone, so Xcode is told not to look for the other.
+    Beside a build it does not run itself, Tauri writes the app's version but not its build
+    number, which would stay at the one the project was generated with, so buildbridge writes it.
+    A guest that has just compiled this much can take longer than three seconds to answer a new
+    connection, so an operation waits thirty. And Cargo writes in colour whether or not anyone
+    asked it to, which hid its errors from the log's reader.
+
+    Built through the command line for this rewrite: apps new from `laranative new`, with native
+    screens, with Vue, in Go, and with `--native-only`, and LaraNative's own development app.
+    Each was built for Android, debug and signed, and for an iPhone with Xcode 26.6: the Vue app
+    as an unsigned release archive, and for the Simulator, and the others as the unsigned test
+    build. Opened from those builds: the native screens, from a debug and a signed one, and the
+    signed Vue app on an Android emulator, and the Vue app in the Simulator. A signed iOS
+    archive, a phone, and the owner's own Mac are not covered by this.
 
     **What was built (2026-09-08).** Each fixture was approved, synchronized and built for
     Android through the command line, in a throwaway toolchain container of its own, and every
@@ -1894,7 +1937,7 @@ Google Play connections offer **Export service account key** before disconnectin
 
 The archive and release steps, and the guided build page, show the version and build number the approved project declares right now: `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` from `ios/App/App.xcodeproj/project.pbxproj`, or `versionName` and `versionCode` from `android/app/build.gradle` (or its Kotlin twin). The engine reads them from the project's own files each time it builds the machine view, so the desktop and `buildbridge machine show` follow edits made in Xcode or Android Studio. A project whose configurations or flavours disagree, or that computes either value, shows none and cannot be set from buildbridge until it declares both once.
 
-The fields are editable on every screen that builds: the test and debug builds, the iPhone and Android device previews, and the signed archive and release, because a build a tester installs deserves a fresh number as much as a store upload does. Any build then carries the version shown. The engine writes the change into the project files on the host first, the same edit the person would make by hand or with their own bump script, so the project is never behind an artifact and the change is there to commit. The same values are applied where the build runs: as `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` in the temporary xcconfig the archive and the iPhone run already use, or on xcodebuild's command line for the test build, or by rewriting the synced app module's Gradle script inside the container for the Android builds, so a new sync is not needed. The built app's Info.plist and the APK's badging are then checked against the request, and the build fails closed on a mismatch, which is what a project whose Info.plist carries literal versions, or whose flavour overrides `versionCode`, produces. `ExportOptions.plist` still disables Xcode's own version management: buildbridge never bumps a number on its own. The CLI takes `--version` and `--build` on `build test`, `build archive`, `build release` and, for a macOS machine, `device run`; either alone keeps the other half as the project declares it. Remote builds claimed from the control plane do not set versions; the payload has no field for it.
+The fields are editable on every screen that builds: the test and debug builds, the iPhone and Android device previews, and the signed archive and release, because a build a tester installs deserves a fresh number as much as a store upload does. Any build then carries the version shown. The engine writes the change into the project files on the host first, the same edit the person would make by hand or with their own bump script, so the project is never behind an artifact and the change is there to commit. The same values are applied where the build runs: as `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` in the temporary xcconfig the archive and the iPhone run already use, or on xcodebuild's command line for the test build, or by rewriting the synced app module's Gradle script inside the container for the Android builds, so a new sync is not needed. The built app's Info.plist and the APK's badging are then checked against the request, and the build fails closed on a mismatch, which is what a project whose Info.plist carries literal versions, or whose flavour overrides `versionCode`, produces. `ExportOptions.plist` still disables Xcode's own version management: buildbridge never bumps a number on its own. The CLI takes `--version` and `--build` on `build test`, `build release` and, for a macOS machine, `device run`; either alone keeps the other half as the project declares it. Remote builds claimed from the control plane do not set versions; the payload has no field for it.
 
 On the archive and release steps, **Check the store** asks the store what it already holds for the app: App Store Connect, with the kit's Team key, for its latest 200 builds, TestFlight and still-processing ones included, each with the marketing version it was uploaded under; or Google Play, with the connected service account, for every version code it has received, read through a throwaway edit that is deleted afterwards. The panel then names the build the next upload must beat, turns the build number red when it is not higher, and offers the next accepted number in one click; the CLI has `build check`. Apple's rule is scoped to a marketing version, so an answer about another version is shown as stale rather than applied. The iPhone and Android device previews also take an environment for the run, the way the archive and release do, so a preview can carry a different environment and a new build number without a test build first; the iPhone run rebuilds the web assets with it for that run alone, while the Android preview attaches it to the machine first, the way the guided build does.
 

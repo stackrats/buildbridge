@@ -113,12 +113,12 @@ fn host_path_for(home: Option<&Path>, inherited: Option<&std::ffi::OsStr>) -> Os
     path
 }
 
-/// Node.js and pnpm installed through Volta, fnm, nvm, or corepack live under the owner's
-/// home directory, where a desktop launched from Finder cannot see them: the terminal's
+/// Node.js and pnpm installed through Volta, fnm, nvm, or corepack, and Rust's tools through
+/// rustup, live under the owner's home directory, where a desktop launched from Finder cannot see them: the terminal's
 /// shell startup file put them on PATH. These are the managers' default locations, resolved
 /// without running their shell functions. Only directories that exist are returned.
 fn user_tool_directories(home: &Path) -> Vec<PathBuf> {
-    let mut candidates = vec![home.join(".volta/bin")];
+    let mut candidates = vec![home.join(".volta/bin"), home.join(".cargo/bin")];
     candidates.extend(
         [
             "Library/Application Support/fnm/aliases/default/bin",
@@ -415,10 +415,45 @@ pub fn probe_native_mac() -> NativeMacToolchain {
         &["-showsdks"],
         "list the installed Xcode SDKs",
     );
-    toolchain.node_version = probe("node", &["--version"], "find Node.js on this Mac");
-    toolchain.pnpm_version = probe("pnpm", &["--version"], "find pnpm on this Mac");
-    toolchain.cocoapods_version = probe("pod", &["--version"], "find CocoaPods on this Mac");
+    // Whether these are needed depends on the project; see `missing_tools`.
+    let optional = |program: &str| {
+        let mut cmd = command(program);
+        cmd.arg("--version");
+        capture_with_timeout(&mut cmd, "read a tool's version", Duration::from_secs(6)).ok()
+    };
+    toolchain.node_version = optional("node");
+    toolchain.pnpm_version = optional("pnpm");
+    toolchain.cocoapods_version = optional("pod");
     toolchain
+}
+
+impl NativeMacToolchain {
+    /// What is not installed of the tools a project's recipe runs, or of all of them before one
+    /// is approved.
+    pub fn missing_tools(&self, layout: Option<&ProjectLayout>) -> Vec<String> {
+        if !cfg!(target_os = "macos") {
+            return Vec::new();
+        }
+        let javascript = layout.is_none_or(ProjectLayout::uses_javascript);
+        let pnpm = layout.is_none_or(|layout| {
+            layout.uses_javascript() && layout.package_manager == Some(PackageManager::Pnpm)
+        });
+        let pods = layout.is_none_or(|layout| {
+            layout
+                .ios
+                .as_ref()
+                .is_some_and(|ios| ios.podfile_dir.is_some())
+        });
+        [
+            (javascript, &self.node_version, "Node.js"),
+            (pnpm, &self.pnpm_version, "pnpm"),
+            (pods, &self.cocoapods_version, "CocoaPods"),
+        ]
+        .into_iter()
+        .filter(|(needed, version, _)| *needed && version.is_none())
+        .map(|(_, _, tool)| format!("Could not find {tool} on this Mac."))
+        .collect()
+    }
 }
 
 pub fn native_mac_identities() -> Result<Vec<NativeMacIdentity>, String> {
@@ -970,7 +1005,7 @@ where
             "dependencies",
             "Fetch the Dart dependencies",
         )?,
-        kind if kind.uses_javascript() => {
+        _ if layout.uses_javascript() => {
             if let Some(manager) = layout.package_manager {
                 let install: Vec<&str> = match manager {
                     PackageManager::Pnpm => {
@@ -1005,7 +1040,7 @@ where
         }
         _ => {}
     }
-    if layout.kind.has_web_assets()
+    if layout.has_web_assets()
         && let Some(manager) = layout.package_manager
         && package_has_build_script(project)
     {
@@ -1045,6 +1080,16 @@ where
             project,
             "sync",
             "Configure the iOS project with Flutter",
+        )?,
+        ProjectKind::LaraNative => build_command(
+            "/bin/sh".into(),
+            vec![
+                "-c".into(),
+                crate::laranative::native_prepare(layout, project).into(),
+            ],
+            project,
+            "sync",
+            "Prepare the iOS project with LaraNative",
         )?,
         _ => {}
     }
@@ -1091,11 +1136,7 @@ where
         "-scheme",
         scheme,
         "-configuration",
-        if signing.is_some() {
-            "Release"
-        } else {
-            "Debug"
-        },
+        xcode_configuration(layout, signing.is_some()),
         "-destination",
         "generic/platform=iOS",
         "-derivedDataPath",
@@ -1137,8 +1178,22 @@ where
             "build",
         ]));
     }
+    // Tauri compiles the Rust from inside Xcode's build, through a session that lasts as long.
+    let (program, xcode) = if layout.kind == ProjectKind::LaraNative {
+        let session = crate::laranative::native_session(layout, project, signing.is_none());
+        let mut wrapped: Vec<OsString> = vec![
+            "-c".into(),
+            session.into(),
+            "xcodebuild".into(),
+            "/usr/bin/xcodebuild".into(),
+        ];
+        wrapped.extend(xcode);
+        ("/bin/sh", wrapped)
+    } else {
+        ("/usr/bin/xcodebuild", xcode)
+    };
     build_command(
-        "/usr/bin/xcodebuild".into(),
+        program.into(),
         xcode,
         project,
         "build",
@@ -1331,7 +1386,7 @@ fn native_archive_target(
             "-scheme",
             ios.scheme.as_str(),
             "-configuration",
-            "Release",
+            xcode_configuration(layout, true),
             "-destination",
             "generic/platform=iOS",
             "-showBuildSettings",
@@ -1362,11 +1417,7 @@ fn native_archive_target(
     let target = applications[0]
         .get("TARGET_NAME")
         .and_then(serde_json::Value::as_str)
-        .filter(|name| {
-            !name.is_empty()
-                && name.len() <= 128
-                && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
-        })
+        .filter(|name| valid_signing_target_name(name))
         .ok_or_else(|| {
             "The app target name cannot be represented in target-scoped signing settings."
                 .to_string()

@@ -240,6 +240,7 @@ describe('native Mac build state', () => {
         expect(await store.approveProject()).toBe(true);
         expect(backend.approveNativeMacProject).toHaveBeenCalledWith({
             path: '/Users/Owner/New app',
+            nativeOnly: false,
             minXcodeVersion: '16.4',
             minIosSdkVersion: null,
         });

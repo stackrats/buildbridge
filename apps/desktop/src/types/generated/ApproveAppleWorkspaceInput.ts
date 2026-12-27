@@ -5,4 +5,8 @@ export type ApproveAppleWorkspaceInput = { path: string,
  * The scheme to build when the project offers several; the application target's
  * otherwise.
  */
-scheme: string | null, };
+scheme: string | null, 
+/**
+ * Whether to build a LaraNative app without its web view.
+ */
+nativeOnly: boolean, };

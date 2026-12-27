@@ -726,6 +726,11 @@ export function createMockBackend(): Backend {
                 machine.workspace || machine.android?.workspace
                     ? machine.projectVersion && { ...machine.projectVersion }
                     : null,
+            projectVersionFile:
+                machine.android?.workspace?.layout.android?.script ??
+                (machine.workspace
+                    ? `${machine.workspace.layout.ios?.project}/project.pbxproj`
+                    : null),
             signing: machine.signing ? { ...machine.signing } : null,
             archive: machine.archive ? { ...machine.archive } : null,
             archiveEnvSet: machine.archiveEnvSet ?? null,

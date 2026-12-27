@@ -34,6 +34,9 @@ use crate::{
 pub const CONTAINER_TEMPLATE_DIR: &str = "/buildbridge-template";
 const THROWAWAY_SOURCE_DIR: &str = "/buildbridge-source";
 const THROWAWAY_OUTPUT_DIR: &str = "/buildbridge-output";
+/// Named rather than passed as the command: dockur/macos starts everything through `tini`, which
+/// takes `qemu-img`'s options for its own and refuses them.
+const QEMU_IMG_ENTRYPOINT: &str = "--entrypoint=qemu-img";
 const COMPRESS_POLL: Duration = Duration::from_millis(500);
 
 /// The host directory holding one template's files.
@@ -130,8 +133,8 @@ pub(crate) fn template_compress_args(source: &MachineDisk, output_dir: &Path) ->
         ));
     }
     args.extend([
+        QEMU_IMG_ENTRYPOINT.to_string(),
         source.layout().provider().image().to_string(),
-        "qemu-img".to_string(),
         "convert".to_string(),
         "-p".to_string(),
         "-c".to_string(),
@@ -156,8 +159,8 @@ pub(crate) fn template_clone_args(template_dir: &Path, disk: &MachineDisk) -> Ve
             template_dir.display()
         ),
         format!("--volume={}:{THROWAWAY_DISK_DIR}:rw", disk.dir().display()),
+        QEMU_IMG_ENTRYPOINT.to_string(),
         disk.layout().provider().image().to_string(),
-        "qemu-img".to_string(),
         "create".to_string(),
         "-f".to_string(),
         "qcow2".to_string(),
@@ -518,6 +521,13 @@ mod tests {
         .unwrap();
         let args = template_clone_args(Path::new("/home/m/templates/xcode"), &disk);
         assert_eq!(args[args.len() - 1], "/buildbridge-disk/26/data.qcow2");
+        // The image's own entrypoint would read the options that follow.
+        let image = args
+            .iter()
+            .position(|arg| arg == config.provider.image())
+            .expect("the dockur image");
+        assert_eq!(args[image - 1], "--entrypoint=qemu-img");
+        assert_eq!(args[image + 1], "create");
         assert!(args.contains(&crate::DOCKUR_IMAGE.to_string()));
         assert!(!args.contains(&DOCKER_IMAGE.to_string()));
 

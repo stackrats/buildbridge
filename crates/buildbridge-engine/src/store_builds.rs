@@ -143,10 +143,10 @@ pub async fn check_store_builds(
     if provider.is_macos() {
         let workspace = load_apple_workspace(&paths)?
             .ok_or_else(|| "Approve an Apple project first.".to_string())?;
-        let bundle_identifier = workspace.bundle_identifier.clone().ok_or_else(|| {
-            "buildbridge could not detect PRODUCT_BUNDLE_IDENTIFIER in the approved project."
-                .to_string()
-        })?;
+        let bundle_identifier = workspace
+            .bundle_identifier
+            .clone()
+            .ok_or_else(|| undetected_bundle_identifier(&workspace.layout))?;
         let version = requested_version(
             input,
             read_apple_project_version(&workspace.local_path, &workspace.layout)
@@ -196,8 +196,14 @@ pub async fn check_store_builds(
     let workspace = load_android_workspace(&paths)?
         .ok_or_else(|| "Approve an Android project first.".to_string())?;
     let package_name = workspace.application_id.clone().ok_or_else(|| {
-        "buildbridge could not read one applicationId from the app module's Gradle script."
-            .to_string()
+        format!(
+            "buildbridge could not read one application identifier from the approved project. Set {} and approve it again.",
+            if workspace.layout.kind == ProjectKind::LaraNative {
+                LARANATIVE_IDENTIFIER_SETTING
+            } else {
+                "applicationId in the app module's Gradle script"
+            }
+        )
     })?;
     let version = requested_version(
         input,
