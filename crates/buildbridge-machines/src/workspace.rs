@@ -10,11 +10,18 @@ pub struct GuestEnvFiles {
     pub shell: String,
 }
 
+/// Said in the log of every sync that sends any of a project's `.env`.
+pub(crate) const PROJECT_ENV_NOTE: &str = "The app's name and its NATIVE_ and VITE_ settings go from .env, because they are built into the app. Nothing else in the file is sent.";
+
+/// Replaces the guest's copy of the project with a snapshot of the approved folder. A project
+/// whose own settings are built into the app sends those, already picked out of its `.env`, as
+/// `project_env`; the rest of that file is never read into a snapshot.
 #[allow(clippy::too_many_arguments)]
 pub fn sync_apple_workspace<F>(
     workspace_path: &Path,
     layout: &ProjectLayout,
     env: Option<&GuestEnvFiles>,
+    project_env: Option<&str>,
     ssh_port: u16,
     username: &str,
     identity_path: &Path,
@@ -118,6 +125,25 @@ where
         known_hosts_path,
         &extract,
     )?;
+    if let Some(project_env) = project_env {
+        on_progress(apple_progress(
+            AppleProjectPhase::Extracting,
+            archive_bytes,
+            archive_bytes,
+            started_at,
+            "Sending the project's own settings to the guest workspace.",
+            Some(PROJECT_ENV_NOTE.to_string()),
+        ));
+        stream_bytes_to_guest(
+            project_env.as_bytes(),
+            ssh_port,
+            username,
+            identity_path,
+            known_hosts_path,
+            &format!("{guest_workspace}/.env"),
+            "project settings",
+        )?;
+    }
 
     Ok(WorkspaceSyncResult {
         guest_path: guest_workspace,
@@ -147,11 +173,7 @@ pub(crate) fn validate_apple_project(
             "the approved project is not a directory".to_string(),
         ));
     }
-    if layout.kind.uses_javascript() && !workspace_path.join("package.json").is_file() {
-        return Err(ProviderError::GuestBridge(
-            "the approved project must contain package.json".to_string(),
-        ));
-    }
+    validate_package(&workspace_path, layout).map_err(ProviderError::GuestBridge)?;
     if !layout.kind.generates_native_projects() {
         if !workspace_path.join(&ios.project).is_dir() {
             return Err(ProviderError::GuestBridge(format!(
@@ -173,10 +195,26 @@ pub(crate) fn validate_apple_project(
     Ok(workspace_path)
 }
 
+/// A JavaScript project has its package. A LaraNative app may have none, and its approval says
+/// which, since a frontend added afterwards would be left out of the build without a word.
+pub(crate) fn validate_package(workspace: &Path, layout: &ProjectLayout) -> Result<(), String> {
+    let has_package = workspace.join("package.json").is_file();
+    if layout.kind == ProjectKind::LaraNative && has_package != layout.package_manager.is_some() {
+        return Err(format!(
+            "the project {} package.json since it was approved; approve the project again",
+            if has_package { "gained" } else { "lost" }
+        ));
+    }
+    if layout.uses_javascript() && !has_package {
+        return Err("the approved project must contain package.json".to_string());
+    }
+    Ok(())
+}
+
 /// What the extraction asserts about the snapshot it just unpacked, as shell.
 pub(crate) fn extraction_checks(layout: &ProjectLayout, staging: &str) -> String {
     let mut checks = String::new();
-    if layout.kind.uses_javascript() {
+    if layout.uses_javascript() {
         checks.push_str(&format!(
             "/bin/test -f {}; ",
             shell_single_quote(&format!("{staging}/package.json"))
@@ -207,12 +245,12 @@ pub(crate) fn extraction_checks(layout: &ProjectLayout, staging: &str) -> String
 /// front of a command.
 pub(crate) fn guest_env_source(workspace_root: &str, layout: &ProjectLayout) -> String {
     let env = shell_single_quote(&format!("{workspace_root}/.buildbridge/env.sh"));
-    let rust_path = if layout.kind == ProjectKind::LaraNative {
-        r#"export PATH="$HOME/.cargo/bin:$PATH"; "#
+    let tools_path = if layout.kind == ProjectKind::LaraNative {
+        crate::laranative::guest_tools_path()
     } else {
-        ""
+        String::new()
     };
-    format!("if /bin/test -f {env}; then . {env}; fi; {rust_path}")
+    format!("if /bin/test -f {env}; then . {env}; fi; {tools_path}")
 }
 
 pub(crate) fn validate_guest_operation(
@@ -648,12 +686,14 @@ where
     let toolchain = guest_toolchain(guest_home);
     let prepare_tools = guest_tools_preparation(
         &toolchain,
-        layout.kind.uses_javascript(),
+        layout.uses_javascript(),
         layout
             .ios
             .as_ref()
             .is_some_and(|ios| ios.podfile_dir.is_some()),
     );
+    let laranative_tools =
+        crate::laranative::tools_preparation(layout, &root, &toolchain.recipe_tools(), &[]);
     let rebuild = ios_environment_rebuild_script(layout, &root, &toolchain.recipe_tools());
     let GuestToolchain {
         gem_home,
@@ -715,7 +755,7 @@ export DEVELOPER_DIR="{developer_dir}"
 export LANG="en_US.UTF-8"
 export CYPRESS_INSTALL_BINARY=0
 {prepare_tools}
-. "{root}/.buildbridge/env.sh"
+{laranative_tools}. "{root}/.buildbridge/env.sh"
 cd "{root}"
 {rebuild}"#
     );

@@ -5,4 +5,8 @@ export type ApproveAndroidWorkspaceInput = { path: string,
  * The application module to build when the project has several, as a Gradle path such
  * as `:app`; the one called app, or the only one, otherwise.
  */
-module: string | null, };
+module: string | null, 
+/**
+ * Whether to build a LaraNative app without its web view.
+ */
+nativeOnly: boolean, };

@@ -34,29 +34,33 @@ where
         UnsignedBuildTarget::DeviceSdk => "0",
     };
     let build_destination = unsigned_build_destination_args(target);
+    let architectures = crate::laranative::simulator_architectures(layout, target);
     // The requested version rides on xcodebuild's command line as build settings, the way the
     // archive carries it in its settings file; the built app is checked against it below.
     let version_settings = version
         .map(|version| ios_version_settings(layout, version))
         .unwrap_or_default();
+    let configuration = xcode_configuration(layout, false);
     let products_dir = match target {
-        UnsignedBuildTarget::DeviceSdk => "Debug-iphoneos",
-        UnsignedBuildTarget::Simulator => "Debug-iphonesimulator",
+        UnsignedBuildTarget::DeviceSdk => format!("{configuration}-iphoneos"),
+        UnsignedBuildTarget::Simulator => format!("{configuration}-iphonesimulator"),
     };
     let guest_home = format!("/Users/{username}");
     let workspace = format!("{guest_home}/BuildBridge/workspaces/active");
     let toolchain = guest_toolchain(&guest_home);
     let prepare_tools = guest_tools_preparation(
         &toolchain,
-        layout.kind.uses_javascript(),
+        layout.uses_javascript(),
         layout
             .ios
             .as_ref()
             .is_some_and(|ios| ios.podfile_dir.is_some()),
     );
+    let laranative_tools =
+        crate::laranative::tools_preparation(layout, &workspace, &toolchain.recipe_tools(), &[]);
     let prepare_project =
         ios_prepare_script(layout, &workspace, &toolchain.recipe_tools(), version);
-    let tauri_session = crate::recipes::laranative_ios_session(layout, &workspace, true, version);
+    let tauri_session = crate::laranative::ios_session(layout, &workspace, true, version, true);
     let container_args = ios_container_args(layout, &workspace);
     let scheme_argument = shell_single_quote(&scheme);
     let GuestToolchain {
@@ -82,7 +86,7 @@ fi
 
 phase preparing_tools
 {prepare_tools}
-platform_installed=0
+{laranative_tools}platform_installed=0
 # Apple's iOS platform: the Simulator runtime, which since Xcode 15 is a separate download and
 # which newer Xcodes require before they accept even the generic device destination.
 install_ios_platform() {{
@@ -141,7 +145,7 @@ phase building
 cd "{workspace}"
 build_ios() (
     {tauri_session}
-    /usr/bin/xcodebuild {container_args} -scheme {scheme_argument} -configuration Debug {build_destination} -derivedDataPath "{workspace}/.buildbridge/DerivedData" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO COMPILER_INDEX_STORE_ENABLE=NO{version_settings} build
+    /usr/bin/xcodebuild {container_args} -scheme {scheme_argument} -configuration {configuration} {build_destination} -derivedDataPath "{workspace}/.buildbridge/DerivedData" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO COMPILER_INDEX_STORE_ENABLE=NO{architectures}{version_settings} build
 )
 build_log="{tools}/apple-build.log"
 build_status_file="{tools}/apple-build.status"

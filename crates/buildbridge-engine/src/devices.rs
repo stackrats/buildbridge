@@ -221,10 +221,10 @@ pub async fn prepare_apple_device_signing(
     if !workspace.last_build_succeeded {
         return Err("Complete the unsigned project test build first.".to_string());
     }
-    let bundle_identifier = workspace.bundle_identifier.clone().ok_or_else(|| {
-        "buildbridge could not detect one release bundle identifier. Re-approve the project after setting PRODUCT_BUNDLE_IDENTIFIER in Xcode."
-            .to_string()
-    })?;
+    let bundle_identifier = workspace
+        .bundle_identifier
+        .clone()
+        .ok_or_else(|| undetected_bundle_identifier(&workspace.layout))?;
     let current = build_machine_view(app, &paths).await?;
     ensure_apple_project_guest_ready(&current)?;
     let mut kit = resolve_signing_kit_for(app, &machine_id).await?;

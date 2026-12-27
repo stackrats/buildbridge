@@ -3,6 +3,7 @@ import { reactive } from 'vue';
 
 import { describeError } from '../lib/utils';
 import { androidLiveReloadUrlIssue } from '../model/android-device';
+import { releaseArchitectures } from '../model/android-processors';
 import {
     executeBuildFlow,
     projectWorkspace,
@@ -133,6 +134,10 @@ async function proceed(id: string, resume: boolean): Promise<void> {
                                     request.envSetId,
                                     request.androidOutputs,
                                     requestedVersion(session.view!, request),
+                                    releaseArchitectures(
+                                        session.view!.android?.workspace?.layout,
+                                        request.androidProcessors,
+                                    ),
                                 );
                         }
                     })();
@@ -203,6 +208,7 @@ export function useBuildFlowStore() {
                 outcome: view?.archive || view?.android?.release ? 'release' : 'test',
                 target: 'device_sdk',
                 androidOutputs: 'both',
+                androidProcessors: 'phones',
                 androidAllowHttp: false,
                 envSetId: view?.envSet?.id ?? null,
                 version: null,
@@ -214,6 +220,7 @@ export function useBuildFlowStore() {
             const draft = drafts[id];
             if (draftProjects.get(id) !== projectPath) {
                 draft.androidAllowHttp = false;
+                draft.androidProcessors = 'phones';
                 draft.version = null;
             }
             draftProjects.set(id, projectPath);

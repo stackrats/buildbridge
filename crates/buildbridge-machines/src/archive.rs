@@ -97,10 +97,11 @@ where
     let workspace_root = format!("{guest_home}/BuildBridge/workspaces/active");
     let workspace = ios_container_path(layout, &workspace_root);
     let container_args = ios_container_args(layout, &workspace_root);
+    let configuration = xcode_configuration(layout, true);
     let env_source = format!(
         "{}{}",
         guest_env_source(&workspace_root, layout),
-        crate::recipes::laranative_ios_session(layout, &workspace_root, false, version)
+        crate::laranative::ios_session(layout, &workspace_root, false, version, false)
     );
     let operation_id = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -171,6 +172,7 @@ where
             &xcodebuild,
             &container_args,
             scheme,
+            configuration,
             &signing.bundle_identifier,
         )?;
         let mut signing_settings = apple_archive_signing_xcconfig(
@@ -234,6 +236,7 @@ where
             &guest_signing_settings,
             &guest_export_options,
             &guest_export,
+            configuration,
             &env_source,
             keychain_password,
             started_at,
@@ -521,10 +524,11 @@ pub(crate) fn resolve_archive_app_target(
     xcodebuild_path: &str,
     container_args: &str,
     scheme: &str,
+    configuration: &str,
     expected_bundle_identifier: &str,
 ) -> Result<String, ProviderError> {
     let command = format!(
-        "set -o pipefail; {} {} -scheme {} -configuration Release -destination 'generic/platform=iOS' -showBuildSettings | /usr/bin/awk '$1 == \"TARGET_NAME\" || $1 == \"PRODUCT_BUNDLE_IDENTIFIER\" {{ print }}'",
+        "set -o pipefail; {} {} -scheme {} -configuration {configuration} -destination 'generic/platform=iOS' -showBuildSettings | /usr/bin/awk '$1 == \"TARGET_NAME\" || $1 == \"PRODUCT_BUNDLE_IDENTIFIER\" {{ print }}'",
         shell_single_quote(xcodebuild_path),
         container_args,
         shell_single_quote(scheme),
@@ -553,12 +557,7 @@ pub(crate) fn resolve_archive_app_target(
             "the selected Xcode scheme resolves to bundle identifier {bundle_identifier}, not {expected_bundle_identifier}"
         )));
     }
-    if target.is_empty()
-        || target.len() > 128
-        || !target
-            .chars()
-            .all(|character| character.is_ascii_alphanumeric() || character == '_')
-    {
+    if !valid_signing_target_name(target) {
         return Err(ProviderError::GuestBridge(
             "the application target name cannot be represented safely in target-scoped signing settings"
                 .to_string(),
@@ -574,21 +573,43 @@ pub(crate) fn build_setting_value<'a>(output: &'a str, key: &str) -> Option<&'a 
     })
 }
 
+/// Whether an app target's name can be told apart from the other targets' in one settings file.
+pub(crate) fn valid_signing_target_name(target: &str) -> bool {
+    !target.is_empty()
+        && target.len() <= 128
+        && target
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '_' | '-'))
+}
+
+/// Signs the app's own target by hand and leaves every other alone: each target looks up a
+/// setting with its own name in it, and only the app's exists. The name of a setting cannot hold
+/// a hyphen, which the target Tauri names after a Rust package usually has, so Xcode is asked for
+/// the name as an identifier then.
 pub(crate) fn apple_archive_signing_xcconfig(
     target: &str,
     development_team: &str,
     identity_sha1: &str,
     profile_uuid: &str,
 ) -> String {
+    let name = if target.contains('-') {
+        "$(TARGET_NAME:c99extidentifier)"
+    } else {
+        "$(TARGET_NAME)"
+    };
+    let mut target = target.replace('-', "_");
+    if name != "$(TARGET_NAME)" && target.starts_with(|first: char| first.is_ascii_digit()) {
+        target.replace_range(..1, "_");
+    }
     format!(
         "BUILDBRIDGE_TEAM_{target} = {development_team}\n\
 BUILDBRIDGE_IDENTITY_{target} = {identity_sha1}\n\
 BUILDBRIDGE_PROFILE_{target} = {profile_uuid}\n\
 BUILDBRIDGE_STYLE_{target} = Manual\n\
-DEVELOPMENT_TEAM = $(BUILDBRIDGE_TEAM_$(TARGET_NAME))\n\
-CODE_SIGN_IDENTITY = $(BUILDBRIDGE_IDENTITY_$(TARGET_NAME))\n\
-PROVISIONING_PROFILE_SPECIFIER = $(BUILDBRIDGE_PROFILE_$(TARGET_NAME))\n\
-CODE_SIGN_STYLE = $(BUILDBRIDGE_STYLE_$(TARGET_NAME))\n"
+DEVELOPMENT_TEAM = $(BUILDBRIDGE_TEAM_{name})\n\
+CODE_SIGN_IDENTITY = $(BUILDBRIDGE_IDENTITY_{name})\n\
+PROVISIONING_PROFILE_SPECIFIER = $(BUILDBRIDGE_PROFILE_{name})\n\
+CODE_SIGN_STYLE = $(BUILDBRIDGE_STYLE_{name})\n"
     )
 }
 
@@ -608,6 +629,7 @@ pub(crate) fn run_archive_helper<F>(
     signing_settings_path: &str,
     export_options_path: &str,
     export_path: &str,
+    configuration: &str,
     env_source: &str,
     keychain_password: &str,
     started_at: Instant,
@@ -617,7 +639,7 @@ where
     F: FnMut(AppleArchiveProgress),
 {
     let remote_command = format!(
-        "{env_source}{} --archive {} {} {} {} {} {} {} {} {} 2>&1",
+        "{env_source}{} --archive {} {} {} {} {} {} {} {} {} {} 2>&1",
         shell_single_quote(helper_path),
         shell_single_quote(keychain_path),
         shell_single_quote(xcodebuild_path),
@@ -628,6 +650,7 @@ where
         shell_single_quote(signing_settings_path),
         shell_single_quote(export_options_path),
         shell_single_quote(export_path),
+        shell_single_quote(configuration),
     );
     let mut child = guest_ssh_command(ssh_port, username, identity_path, known_hosts_path)
         .arg(remote_command)

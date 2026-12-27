@@ -11,4 +11,8 @@ export type ProjectLayout = { kind: ProjectKind,
 /**
  * The project's own name: from its package, its pubspec, its Xcode project, or its folder.
  */
-name: string, packageManager: PackageManager | null, ios: IosProject | null, android: AndroidProject | null, };
+name: string, packageManager: PackageManager | null, ios: IosProject | null, android: AndroidProject | null, 
+/**
+ * Whether a LaraNative app is built without its web view, for one that never opens one.
+ */
+nativeOnly: boolean, };

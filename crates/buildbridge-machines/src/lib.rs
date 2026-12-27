@@ -27,6 +27,7 @@ mod disk;
 mod docker;
 mod dockur;
 mod frameworks;
+mod laranative;
 mod live_reload;
 pub mod native_mac;
 mod optimizations;
@@ -64,6 +65,11 @@ pub use archive::*;
 use build_log::*;
 pub use docker::*;
 pub use dockur::DOCKUR_IMAGE;
+pub use laranative::{
+    AndroidArchitecture, LaraNativeApp, UPDATES_FILE, android_laranative_updates,
+    apple_laranative_updates, laranative_phone_env, record_laranative_release,
+    validate_laranative_version,
+};
 pub use live_reload::*;
 pub use native_mac::native_sha256;
 pub use optimizations::*;
@@ -2184,6 +2190,27 @@ mod tests {
             signing_settings
                 .contains("PROVISIONING_PROFILE_SPECIFIER = $(BUILDBRIDGE_PROFILE_$(TARGET_NAME))")
         );
+        // The name of a setting holds no hyphen, so a target with one is asked for as Xcode
+        // writes it in an identifier.
+        let hyphenated = apple_archive_signing_xcconfig(
+            "2fast-native_iOS",
+            "TEAM123456",
+            "0123456789ABCDEF0123456789ABCDEF01234567",
+            "01234567-89AB-CDEF-0123-456789ABCDEF",
+        );
+        assert!(
+            hyphenated.contains("BUILDBRIDGE_STYLE__fast_native_iOS = Manual"),
+            "{hyphenated}"
+        );
+        assert!(
+            hyphenated
+                .contains("CODE_SIGN_STYLE = $(BUILDBRIDGE_STYLE_$(TARGET_NAME:c99extidentifier))"),
+            "{hyphenated}"
+        );
+        assert!(valid_signing_target_name("trail-native_iOS"));
+        for refused in ["", "My App", "App$(x)", "App;"] {
+            assert!(!valid_signing_target_name(refused), "{refused}");
+        }
         assert_eq!(
             build_setting_value(
                 "    TARGET_NAME = App\n    PRODUCT_BUNDLE_IDENTIFIER = com.example.app",

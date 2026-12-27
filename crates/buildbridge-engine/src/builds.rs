@@ -178,14 +178,14 @@ pub(crate) async fn provision_with_kit(
             "Complete the unsigned project test build before provisioning signing.".to_string(),
         );
     }
-    let development_team = workspace.development_team.clone().ok_or_else(|| {
-        "buildbridge could not detect one development team. Re-approve the project after setting DEVELOPMENT_TEAM in Xcode."
-            .to_string()
-    })?;
-    let bundle_identifier = workspace.bundle_identifier.clone().ok_or_else(|| {
-        "buildbridge could not detect one release bundle identifier. Re-approve the project after setting PRODUCT_BUNDLE_IDENTIFIER in Xcode."
-            .to_string()
-    })?;
+    let development_team = workspace
+        .development_team
+        .clone()
+        .ok_or_else(|| undetected_development_team(&workspace.layout))?;
+    let bundle_identifier = workspace
+        .bundle_identifier
+        .clone()
+        .ok_or_else(|| undetected_bundle_identifier(&workspace.layout))?;
     let current = build_machine_view(app, &paths).await?;
     ensure_apple_project_guest_ready(&current)?;
     let container_id = current
@@ -402,7 +402,11 @@ pub async fn approve_apple_workspace(
             "This is an Android machine; approve the project as an Android project.".to_string(),
         );
     }
-    let approved = inspect_apple_workspace(input.path.trim(), input.scheme.as_deref())?;
+    let approved = inspect_apple_workspace(
+        input.path.trim(),
+        input.scheme.as_deref(),
+        input.native_only,
+    )?;
     let workspace = match load_apple_workspace(&paths)? {
         Some(existing) if existing.local_path == approved.local_path => StoredAppleWorkspace {
             name: approved.name,
@@ -484,10 +488,12 @@ pub(crate) async fn sync_apple_workspace_with_env(
     let cancel_probe = Arc::clone(&scope);
     let joined = tokio::task::spawn_blocking(move || {
         let _operation = buildbridge_machines::enter_operation(scope);
+        let project_env = buildbridge_machines::laranative_phone_env(&workspace_path, &layout);
         buildbridge_machines::sync_apple_workspace(
             &workspace_path,
             &layout,
             env_files.as_ref(),
+            project_env.as_deref(),
             profile.ssh_port,
             &access.username,
             &identity_path,
@@ -697,12 +703,14 @@ pub async fn run_apple_signed_archive(
     let event_machine_id = machine_id.clone();
     let operation_output_directory = output_directory.clone();
     let layout = workspace.layout.clone();
+    let local_path = workspace.local_path.clone();
     let env_set_name = chosen_env.as_ref().map(|(name, _)| name.clone());
     let scope = guard.scope();
     let cancel_probe = Arc::clone(&scope);
     let joined = tokio::task::spawn_blocking(move || {
         let _operation = buildbridge_machines::enter_operation(scope);
-        buildbridge_machines::run_signed_apple_archive(
+        let started_at = std::time::Instant::now();
+        let mut archive = buildbridge_machines::run_signed_apple_archive(
             profile.ssh_port,
             &access.username,
             &identity_path,
@@ -722,7 +730,40 @@ pub async fn run_apple_signed_archive(
                 );
             },
         )
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+        if layout.kind == ProjectKind::LaraNative {
+            let note = record_laranative_updates(
+                &local_path,
+                buildbridge_machines::apple_laranative_updates(
+                    profile.ssh_port,
+                    &access.username,
+                    &identity_path,
+                    &known_hosts_path,
+                ),
+                &ProjectVersion {
+                    version: archive.marketing_version.clone(),
+                    build: archive.build_number.clone(),
+                },
+                false,
+            );
+            if let Some(note) = note {
+                emit_machine_progress(
+                    &event_app,
+                    ARCHIVE_PROGRESS_EVENT,
+                    &event_machine_id,
+                    AppleArchiveProgress {
+                        phase: AppleArchivePhase::Completed,
+                        completed_bytes: 0,
+                        total_bytes: 0,
+                        elapsed_seconds: started_at.elapsed().as_secs(),
+                        detail: "The archive is ready.".to_string(),
+                        log_line: Some(note.clone()),
+                    },
+                );
+                archive.output_tail.push(note);
+            }
+        }
+        Ok(archive)
     })
     .await
     .map_err(|error| error.to_string());

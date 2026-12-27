@@ -229,8 +229,8 @@ enum XcodeCommand {
 #[derive(Subcommand)]
 enum ProjectCommand {
     /// Approve a project folder: its iOS project for a macOS machine, its Android project for
-    /// an Android one. Capacitor, Cordova, React Native, Expo, Flutter and plain Xcode or
-    /// Gradle projects are recognised from their files.
+    /// an Android one. Capacitor, Cordova, React Native, Expo, Flutter, LaraNative and plain
+    /// Xcode or Gradle projects are recognised from their files.
     Approve {
         machine: String,
         path: String,
@@ -241,6 +241,10 @@ enum ProjectCommand {
         /// `:app` (Android machines).
         #[arg(long)]
         module: Option<String>,
+        /// Build a LaraNative app without its web view, as `laranative build --native-only`
+        /// does.
+        #[arg(long)]
+        native_only: bool,
     },
     Sync {
         machine: String,
@@ -281,6 +285,16 @@ enum BuildCommand {
         /// Android machines only: both, aab or apk (both by default).
         #[arg(long, value_parser = ["both", "aab", "apk"])]
         outputs: Option<String>,
+        /// Android releases of LaraNative apps only: the processors to build for, separated by
+        /// commas. aarch64, every current phone, unless this says otherwise; armv7 is older
+        /// 32-bit phones, and x86_64 and i686 are emulators and Chromebooks.
+        #[arg(
+            long,
+            value_name = "PROCESSORS",
+            value_delimiter = ',',
+            value_parser = ["aarch64", "armv7", "x86_64", "i686"]
+        )]
+        target: Vec<String>,
         /// Set the version (marketing version or version name), in the project and this release.
         #[arg(long)]
         version: Option<String>,
@@ -453,6 +467,8 @@ impl EventSink for Printer {
                 .map(|value| format!(" · {value}"))
                 .unwrap_or_default();
             self.line(format!("{}{percent}{detail}", phase.replace('_', " ")));
+        } else if let Some(detail) = payload.get("detail").and_then(Value::as_str) {
+            self.line(detail.to_string());
         }
         if let Some(line) = payload.get("logLine").and_then(Value::as_str) {
             self.line(format!("  {line}"));
@@ -1348,6 +1364,7 @@ async fn run(cli: Cli) -> Result<(), String> {
             path,
             scheme,
             module,
+            native_only,
         }) => {
             if machine_is_android(engine, &machine).await? {
                 report(
@@ -1355,7 +1372,7 @@ async fn run(cli: Cli) -> Result<(), String> {
                     &e::approve_android_workspace(
                         engine,
                         machine,
-                        input(json!({ "path": path, "module": module }))?,
+                        input(json!({ "path": path, "module": module, "nativeOnly": native_only }))?,
                     )
                     .await?,
                     |view| {
@@ -1374,7 +1391,7 @@ async fn run(cli: Cli) -> Result<(), String> {
                     &e::approve_apple_workspace(
                         engine,
                         machine,
-                        input(json!({ "path": path, "scheme": scheme }))?,
+                        input(json!({ "path": path, "scheme": scheme, "nativeOnly": native_only }))?,
                     )
                     .await?,
                     |view| {
@@ -1522,6 +1539,7 @@ async fn run(cli: Cli) -> Result<(), String> {
             machine,
             env,
             outputs,
+            target,
             version,
             build,
         }) => {
@@ -1537,6 +1555,7 @@ async fn run(cli: Cli) -> Result<(), String> {
                             env,
                             Some(input(json!(outputs.as_deref().unwrap_or("both")))?),
                             version_input(version, build)?,
+                            Some(input(json!(target))?),
                         ),
                     )
                     .await?,
@@ -1564,6 +1583,9 @@ async fn run(cli: Cli) -> Result<(), String> {
             } else {
                 if outputs.is_some() {
                     return Err("--outputs is only available for Android releases.".into());
+                }
+                if !target.is_empty() {
+                    return Err("--target is only available for Android releases.".into());
                 }
                 report(
                     json,

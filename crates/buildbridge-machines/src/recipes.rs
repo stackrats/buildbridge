@@ -57,7 +57,7 @@ impl RecipeTools {
     }
 
     /// A line that fails unless the file has the pinned digest, with the tool each platform has.
-    fn sha256_check(&self, sha256: &str, file: &str) -> String {
+    pub(crate) fn sha256_check(&self, sha256: &str, file: &str) -> String {
         if self.macos {
             format!(r#"/usr/bin/shasum -a 256 "{file}" | /usr/bin/grep -q "^{sha256}  ""#)
         } else {
@@ -67,7 +67,7 @@ impl RecipeTools {
         }
     }
 
-    fn file_sha256(&self, file: &str) -> String {
+    pub(crate) fn file_sha256(&self, file: &str) -> String {
         if self.macos {
             format!("/usr/bin/shasum -a 256 {file} | /usr/bin/cut -d ' ' -f 1")
         } else {
@@ -152,7 +152,7 @@ pub(crate) fn validate_layout(layout: &ProjectLayout) -> Result<(), ProviderErro
 }
 
 /// The absolute path of a project-relative one in the workspace, quoted for the shell.
-fn under(workspace: &str, relative: &str) -> String {
+pub(crate) fn under(workspace: &str, relative: &str) -> String {
     shell_single_quote(&join_relative(workspace, relative))
 }
 
@@ -196,10 +196,7 @@ pub(crate) fn dependencies_script(
             flutter_tools_preparation(tools)
         );
     }
-    let Some(manager) = layout
-        .package_manager
-        .filter(|_| layout.kind.uses_javascript())
-    else {
+    let Some(manager) = layout.package_manager.filter(|_| layout.uses_javascript()) else {
         return String::new();
     };
     let (pnpm, npm, yarn, bun, corepack) = (
@@ -239,10 +236,7 @@ if /bin/test -f bun.lock || /bin/test -f bun.lockb; then "{bun}" install --froze
 /// Builds the web assets with the package's `build` script, for the kinds that have any; a
 /// package without the script keeps whatever assets it committed.
 fn web_assets_script(layout: &ProjectLayout, workspace: &str, tools: &RecipeTools) -> String {
-    let Some(manager) = layout
-        .package_manager
-        .filter(|_| layout.kind.has_web_assets())
-    else {
+    let Some(manager) = layout.package_manager.filter(|_| layout.has_web_assets()) else {
         return String::new();
     };
     let root = shell_single_quote(workspace);
@@ -295,10 +289,9 @@ fn ios_framework_script(
 ) -> String {
     let root = shell_single_quote(workspace);
     match layout.kind {
-        ProjectKind::LaraNative => laranative_tools(
-            "syncing_ios",
-            "aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios",
-        ),
+        ProjectKind::LaraNative => {
+            crate::laranative::sync_script(layout, workspace, tools, &[], version)
+        }
         ProjectKind::Capacitor => format!(
             r#"phase syncing_ios
 cd {root}
@@ -482,7 +475,7 @@ pub(crate) fn ios_environment_rebuild_script(
     workspace: &str,
     tools: &RecipeTools,
 ) -> String {
-    if !layout.kind.has_web_assets() {
+    if !layout.has_web_assets() {
         return String::new();
     }
     let lock_check = match &layout.ios {
@@ -501,11 +494,16 @@ fi
         }
         _ => String::new(),
     };
+    // The session a LaraNative archive builds in prepares the app itself, with its version.
+    let framework = if layout.kind == ProjectKind::LaraNative {
+        String::new()
+    } else {
+        ios_framework_script(layout, workspace, tools, None)
+    };
     format!(
-        "{}{}{}{lock_check}",
+        "{}{}{framework}{lock_check}",
         lock_before_script(layout, workspace, tools),
         web_assets_script(layout, workspace, tools),
-        ios_framework_script(layout, workspace, tools, None),
     )
 }
 
@@ -618,6 +616,18 @@ pub(crate) fn ios_container_args(layout: &ProjectLayout, workspace: &str) -> Str
     )
 }
 
+/// The name the project gives its Debug or Release configuration. Xcode's own templates
+/// capitalise them; Tauri's are lower case, and both Xcode and the build phase that compiles the
+/// Rust compare the whole name.
+pub(crate) fn xcode_configuration(layout: &ProjectLayout, release: bool) -> &'static str {
+    match (layout.kind, release) {
+        (ProjectKind::LaraNative, true) => "release",
+        (ProjectKind::LaraNative, false) => "debug",
+        (_, true) => "Release",
+        (_, false) => "Debug",
+    }
+}
+
 /// The build settings a requested version travels as on `xcodebuild`'s command line. A
 /// Flutter app takes its version from the generated configuration, which the framework step
 /// already wrote from the same request; the settings are still passed so a target that reads
@@ -698,35 +708,15 @@ fn android_framework_script(
     workspace: &str,
     tools: &RecipeTools,
     version: Option<&ProjectVersion>,
+    architectures: &[AndroidArchitecture],
     release: bool,
 ) -> String {
     let root = shell_single_quote(workspace);
     let gradle_dir = shell_single_quote(&android_gradle_dir(layout, workspace));
     match layout.kind {
-        ProjectKind::LaraNative => format!(
-            "{}{}",
-            laranative_tools(
-                "syncing_android",
-                "aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android",
-            ),
-            r#"if ! command -v cc >/dev/null 2>&1 || ! command -v git >/dev/null 2>&1 || ! command -v unzip >/dev/null 2>&1 || ! command -v pkg-config >/dev/null 2>&1; then
-    export DEBIAN_FRONTEND=noninteractive
-    /usr/bin/apt-get update -qq
-    /usr/bin/apt-get install -qq -y --no-install-recommends gcc libc6-dev git unzip pkg-config > /dev/null
-fi
-if /bin/test -z "${NDK_HOME:-}"; then
-    for ndk in "$ANDROID_HOME"/ndk/*; do
-        if /bin/test -f "$ndk/source.properties"; then
-            export NDK_HOME="$ndk"
-        fi
-    done
-fi
-if /bin/test -z "${NDK_HOME:-}"; then
-    /usr/bin/printf '%s\n' 'Install the Android NDK on this builder before building LaraNative.' >&2
-    exit 1
-fi
-"#,
-        ),
+        ProjectKind::LaraNative => {
+            crate::laranative::sync_script(layout, workspace, tools, architectures, version)
+        }
         ProjectKind::Capacitor => format!(
             r#"phase syncing_android
 cd {root}
@@ -778,110 +768,38 @@ cd {root}
     }
 }
 
-fn laranative_tools(phase: &str, targets: &str) -> String {
-    format!(
-        r#"phase {phase}
-export PATH="$HOME/.cargo/bin:$PATH"
-if ! command -v rustup >/dev/null || ! command -v cargo >/dev/null || ! command -v cargo-tauri >/dev/null; then
-    /usr/bin/printf '%s\n' 'Install Rust with rustup and cargo-tauri on this builder before building LaraNative.' >&2
-    exit 1
-fi
-rustup target add {targets}
-"#
-    )
-}
-
-/// Tauri writes its Gradle inputs and compiles the Rust for each requested ABI before bundling.
-pub(crate) fn laranative_android_build(workspace: &str, debug: bool, aab: bool) -> String {
-    let native = under(workspace, "native");
-    let debug = if debug { " --debug" } else { "" };
-    let aab = if aab { " --aab" } else { "" };
-    let version_check = laranative_version_check();
-    format!(
-        "{version_check}(cd {native} && cargo-tauri tauri android build --ci --apk{aab}{debug})"
-    )
-}
-
-/// Keep Tauri's IDE session alive while BuildBridge runs the Xcode build or signed archive.
-pub(crate) fn laranative_ios_session(
-    layout: &ProjectLayout,
-    workspace: &str,
-    debug: bool,
-    version: Option<&ProjectVersion>,
-) -> String {
-    if layout.kind != ProjectKind::LaraNative {
-        return String::new();
-    }
-    let debug = if debug { " --debug" } else { "" };
-    let config = version
-        .map(|version| {
-            let patch = serde_json::json!({
-                "version": version.version,
-                "bundle": { "iOS": { "bundleVersion": version.build } },
-            });
-            format!(" --config {}", shell_single_quote(&patch.to_string()))
-        })
-        .unwrap_or_default();
-    let native = under(workspace, "native");
-    let options = under(workspace, "native/gen/apple/.tauri/cli-options-server.json");
-    let version_check = laranative_version_check();
-    format!(
-        r#"{version_check}export DEVELOPER_DIR="${{DEVELOPER_DIR:-$HOME/Applications/Xcode.app/Contents/Developer}}"
-/bin/rm -f {options}
-(cd {native} && exec cargo-tauri tauri ios build --open --ci --no-sign{debug}{config}) </dev/null &
-tauri_pid=$!
-trap '/bin/kill "$tauri_pid" 2>/dev/null || true; wait "$tauri_pid" 2>/dev/null || true' EXIT
-tauri_attempt=0
-until /bin/test -s {options}; do
-    if ! /bin/kill -0 "$tauri_pid" 2>/dev/null || /bin/test "$tauri_attempt" -ge 900; then
-        /usr/bin/printf '%s\n' 'The Tauri CLI could not start the mobile build session.' >&2
-        exit 1
-    fi
-    tauri_attempt=$((tauri_attempt + 1))
-    /bin/sleep 1
-done
-"#
-    )
-}
-
-fn laranative_version_check() -> &'static str {
-    r#"export PATH="$HOME/.cargo/bin:$PATH"
-if ! cargo-tauri tauri --version | /usr/bin/awk -F '[ .]' '$1 == "tauri-cli" && $2 == 2 && $3 >= 13 { supported = 1 } END { exit !supported }'; then
-    /usr/bin/printf '%s\n' 'Install cargo-tauri 2.13 or a newer 2.x release on this builder to start a LaraNative build.' >&2
-    exit 1
-fi
-"#
-}
-
-/// Everything between a fresh snapshot and Gradle. Ends in the workspace directory.
+/// Everything between a fresh snapshot and Gradle. Ends in the workspace directory. The
+/// architectures are for a LaraNative app, whose native code is its own.
 pub(crate) fn android_prepare_script(
     layout: &ProjectLayout,
     workspace: &str,
     tools: &RecipeTools,
     version: Option<&ProjectVersion>,
+    architectures: &[AndroidArchitecture],
     release: bool,
 ) -> String {
     format!(
         "{}{}{}",
         dependencies_script(layout, workspace, tools),
         web_assets_script(layout, workspace, tools),
-        android_framework_script(layout, workspace, tools, version, release),
+        android_framework_script(layout, workspace, tools, version, architectures, release),
     )
 }
 
-/// What a chosen environment changes without a new snapshot, for the kinds with web assets.
+/// What a chosen environment changes without a new snapshot, for the kinds with web assets. A
+/// LaraNative app was prepared with the environment a moment before.
 pub(crate) fn android_environment_rebuild_script(
     layout: &ProjectLayout,
     workspace: &str,
     tools: &RecipeTools,
 ) -> String {
-    if !layout.kind.has_web_assets() {
+    if !layout.has_web_assets() || layout.kind == ProjectKind::LaraNative {
         return String::new();
     }
     format!(
         "{}{}",
         web_assets_script(layout, workspace, tools),
-        android_framework_script(layout, workspace, tools, None, true),
+        android_framework_script(layout, workspace, tools, None, &[], true),
     )
 }
 
@@ -999,6 +917,7 @@ mod tests {
             kind: ProjectKind::Native,
             name: "Weather".to_string(),
             package_manager: None,
+            native_only: false,
             ios: Some(IosProject {
                 container: "Weather.xcodeproj".to_string(),
                 container_kind: XcodeContainerKind::Project,
@@ -1019,34 +938,6 @@ mod tests {
             }),
             android: None,
         }
-    }
-
-    #[test]
-    fn laranative_android_leaves_rust_and_gradle_compilation_to_the_tauri_cli() {
-        let workspace = "/root/Waypoint builds";
-        let debug = laranative_android_build(workspace, true, false);
-        assert!(debug.ends_with(
-            "(cd '/root/Waypoint builds/native' && cargo-tauri tauri android build --ci --apk --debug)"
-        ));
-        let release = laranative_android_build(workspace, false, true);
-        assert!(release.ends_with(
-            "(cd '/root/Waypoint builds/native' && cargo-tauri tauri android build --ci --apk --aab)"
-        ));
-    }
-
-    #[test]
-    fn laranative_ios_starts_the_session_in_the_native_shell() {
-        let mut layout = native_ios(true);
-        layout.kind = ProjectKind::LaraNative;
-        let script = laranative_ios_session(&layout, "/Users/b/Waypoint builds", false, None);
-        assert!(
-            script.contains(
-                "(cd '/Users/b/Waypoint builds/native' && exec cargo-tauri tauri ios build"
-            )
-        );
-        assert!(script.contains(
-            "until /bin/test -s '/Users/b/Waypoint builds/native/gen/apple/.tauri/cli-options-server.json'"
-        ));
     }
 
     #[test]
@@ -1378,7 +1269,7 @@ esac
         layout.kind = ProjectKind::ReactNative;
         layout.package_manager = Some(PackageManager::Npm);
         let tools = recipe_tools(false);
-        let script = android_prepare_script(&layout, "/root/w", &tools, None, false);
+        let script = android_prepare_script(&layout, "/root/w", &tools, None, &[], false);
         assert!(script.contains("installing_dependencies"), "{script}");
         assert!(!script.contains("building_web_assets"), "{script}");
         assert!(!script.contains("syncing_android"), "{script}");
@@ -1394,7 +1285,7 @@ esac
             version: "1.2.3".to_string(),
             build: "4".to_string(),
         };
-        let script = android_prepare_script(&layout, "/root/w", &tools, Some(&version), true);
+        let script = android_prepare_script(&layout, "/root/w", &tools, Some(&version), &[], true);
         assert!(
             script.contains("apt-get install -qq -y --no-install-recommends git xz-utils"),
             "{script}"
@@ -1432,7 +1323,8 @@ esac
         let mut layout = ProjectLayout::capacitor_default();
         layout.kind = ProjectKind::Cordova;
         layout.package_manager = Some(PackageManager::Npm);
-        let script = android_prepare_script(&layout, "/root/w", &recipe_tools(false), None, false);
+        let script =
+            android_prepare_script(&layout, "/root/w", &recipe_tools(false), None, &[], false);
         assert!(
             script.contains("cordova_cli='/root/w'/node_modules/.bin/cordova"),
             "{script}"
@@ -1472,7 +1364,8 @@ esac
             ios.contains("expo prebuild --platform ios --no-install"),
             "{ios}"
         );
-        let android = android_prepare_script(&layout, "/root/w", &recipe_tools(false), None, false);
+        let android =
+            android_prepare_script(&layout, "/root/w", &recipe_tools(false), None, &[], false);
         assert!(
             android.contains("expo prebuild --platform android --no-install"),
             "{android}"
@@ -1540,6 +1433,7 @@ esac
             kind: ProjectKind::Native,
             name: "x".to_string(),
             package_manager: None,
+            native_only: false,
             ios: None,
             android: Some(AndroidProject {
                 root: "android".to_string(),

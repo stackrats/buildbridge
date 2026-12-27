@@ -6,6 +6,7 @@ import type {
     ProjectVersion,
     UnsignedBuildTarget,
 } from '../types/backend';
+import type { AndroidProcessors } from './android-processors';
 import { isAndroid } from './providers';
 import { kitReadiness } from './signing';
 import type { JourneyStepId } from './steps';
@@ -16,6 +17,8 @@ export interface BuildRequest {
     target: UnsignedBuildTarget;
     envSetId: string | null;
     androidOutputs: AndroidReleaseOutputs;
+    /** For a LaraNative release only; current phones when it is not said. */
+    androidProcessors?: AndroidProcessors;
     androidAllowHttp: boolean;
     /** An edited version for the release, or null to build the one the project declares. */
     version?: ProjectVersion | null;

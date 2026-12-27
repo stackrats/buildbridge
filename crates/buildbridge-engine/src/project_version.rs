@@ -6,6 +6,7 @@
 use std::path::Path;
 
 use super::*;
+use buildbridge_machines::LaraNativeApp;
 use ts_rs::TS;
 
 /// What a build may ask for: either half alone, the other kept as the project declares it.
@@ -22,22 +23,23 @@ pub struct ProjectVersionInput {
 /// Where a project declares its version, for one platform: the file, and how it is read and
 /// written. Xcode's project and the app module's Gradle script for most kinds; the pubspec for
 /// a Flutter app, which writes both native projects' versions from it; the Expo config when
-/// prebuild will write the native project from it and the project is not on the host.
+/// prebuild will write the native project from it and the project is not on the host; a
+/// LaraNative app's `.env`, or its Tauri configuration when the `.env` does not say.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum VersionFile {
     Xcode(String),
     Gradle(String),
     Pubspec,
-    TauriAndroid,
+    LaraNative { app: LaraNativeApp, android: bool },
     Expo { android: bool },
 }
 
 impl VersionFile {
-    fn relative(&self) -> &str {
+    pub(crate) fn relative(&self) -> &str {
         match self {
             Self::Xcode(path) | Self::Gradle(path) => path,
             Self::Pubspec => "pubspec.yaml",
-            Self::TauriAndroid => "native/tauri.conf.json",
+            Self::LaraNative { app, .. } => app.version_file(),
             Self::Expo { .. } => "app.json",
         }
     }
@@ -47,9 +49,7 @@ impl VersionFile {
             Self::Xcode(_) => buildbridge_machines::xcode_project_version(contents),
             Self::Gradle(_) => buildbridge_machines::gradle_project_version(contents),
             Self::Pubspec => buildbridge_machines::pubspec_project_version(contents),
-            Self::TauriAndroid => serde_json::from_str(contents)
-                .ok()
-                .and_then(|config| buildbridge_machines::tauri_android_project_version(&config)),
+            Self::LaraNative { app, android } => app.project_version(*android),
             Self::Expo { android } => serde_json::from_str(contents)
                 .ok()
                 .and_then(|config| buildbridge_machines::expo_project_version(&config, *android)),
@@ -61,9 +61,7 @@ impl VersionFile {
             Self::Xcode(_) => buildbridge_machines::set_xcode_project_version(contents, version),
             Self::Gradle(_) => buildbridge_machines::set_gradle_project_version(contents, version),
             Self::Pubspec => buildbridge_machines::set_pubspec_project_version(contents, version),
-            Self::TauriAndroid => {
-                buildbridge_machines::set_tauri_android_project_version(contents, version)
-            }
+            Self::LaraNative { app, android } => app.with_version(contents, version, *android),
             Self::Expo { android } => {
                 buildbridge_machines::set_expo_project_version(contents, version, *android)
             }
@@ -74,6 +72,9 @@ impl VersionFile {
 pub(crate) fn apple_version_file(local_path: &str, layout: &ProjectLayout) -> VersionFile {
     if layout.kind == ProjectKind::Flutter {
         return VersionFile::Pubspec;
+    }
+    if layout.kind == ProjectKind::LaraNative {
+        return laranative_version_file(local_path, false);
     }
     let project_file = layout
         .ios
@@ -91,7 +92,7 @@ pub(crate) fn android_version_file(local_path: &str, layout: &ProjectLayout) -> 
         return VersionFile::Pubspec;
     }
     if layout.kind == ProjectKind::LaraNative {
-        return VersionFile::TauriAndroid;
+        return laranative_version_file(local_path, true);
     }
     let script = layout
         .android
@@ -104,7 +105,14 @@ pub(crate) fn android_version_file(local_path: &str, layout: &ProjectLayout) -> 
     VersionFile::Gradle(script)
 }
 
-fn read_project_version(local_path: &str, file: &VersionFile) -> Option<ProjectVersion> {
+fn laranative_version_file(local_path: &str, android: bool) -> VersionFile {
+    VersionFile::LaraNative {
+        app: LaraNativeApp::read(Path::new(local_path)).unwrap_or_default(),
+        android,
+    }
+}
+
+pub(crate) fn read_project_version(local_path: &str, file: &VersionFile) -> Option<ProjectVersion> {
     let contents = fs::read_to_string(Path::new(local_path).join(file.relative())).ok()?;
     file.read(&contents)
 }
@@ -125,10 +133,11 @@ pub(crate) fn read_android_project_version(
 
 /// The version a build will carry: the requested halves over the project's own, checked for
 /// the platform. `None` when nothing was requested, so the build runs the project as synced.
+/// A LaraNative app's build number follows its version unless the app sets one.
 fn resolve_project_version(
     current: Option<ProjectVersion>,
     input: Option<ProjectVersionInput>,
-    file: &str,
+    file: &VersionFile,
     validate: fn(&ProjectVersion) -> Result<(), String>,
 ) -> Result<Option<ProjectVersion>, String> {
     let Some(input) = input else {
@@ -139,7 +148,12 @@ fn resolve_project_version(
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty())
     };
-    let (version, build) = (requested(input.version), requested(input.build));
+    let (version, mut build) = (requested(input.version), requested(input.build));
+    if let (VersionFile::LaraNative { app, android }, Some(version), None) =
+        (file, &version, &build)
+    {
+        build = app.build_for(version, *android);
+    }
     if version.is_none() && build.is_none() {
         return Ok(None);
     }
@@ -151,10 +165,14 @@ fn resolve_project_version(
         },
         _ => {
             return Err(format!(
-                "buildbridge could not read one version and build number from {file}, so give both to set them."
+                "buildbridge could not read one version and build number from {}, so give both to set them.",
+                file.relative()
             ));
         }
     };
+    if let VersionFile::LaraNative { android, .. } = file {
+        buildbridge_machines::validate_laranative_version(&resolved, *android)?;
+    }
     validate(&resolved)?;
     Ok(Some(resolved))
 }
@@ -168,7 +186,7 @@ pub(crate) fn resolve_apple_project_version(
     resolve_project_version(
         read_project_version(local_path, &file),
         input,
-        file.relative(),
+        &file,
         buildbridge_machines::validate_apple_version,
     )
 }
@@ -182,7 +200,7 @@ pub(crate) fn resolve_android_project_version(
     resolve_project_version(
         read_project_version(local_path, &file),
         input,
-        file.relative(),
+        &file,
         buildbridge_machines::validate_android_version,
     )
 }
@@ -247,33 +265,90 @@ mod tests {
     #[test]
     fn a_request_fills_its_missing_half_from_the_project_and_is_checked_for_the_platform() {
         let current = || Some(version("3.2.0", "15"));
+        let file = &VersionFile::Pubspec;
         let apple = buildbridge_machines::validate_apple_version;
         assert_eq!(
-            resolve_project_version(current(), None, "f", apple).unwrap(),
+            resolve_project_version(current(), None, file, apple).unwrap(),
             None
         );
         assert_eq!(
-            resolve_project_version(current(), input(Some(" "), None), "f", apple).unwrap(),
+            resolve_project_version(current(), input(Some(" "), None), file, apple).unwrap(),
             None
         );
         assert_eq!(
-            resolve_project_version(current(), input(None, Some(" 16 ")), "f", apple).unwrap(),
+            resolve_project_version(current(), input(None, Some(" 16 ")), file, apple).unwrap(),
             Some(version("3.2.0", "16"))
         );
         assert_eq!(
-            resolve_project_version(current(), input(Some("3.3.0"), None), "f", apple).unwrap(),
+            resolve_project_version(current(), input(Some("3.3.0"), None), file, apple).unwrap(),
             Some(version("3.3.0", "15"))
         );
         assert_eq!(
-            resolve_project_version(None, input(Some("3.3.0"), Some("1")), "f", apple).unwrap(),
+            resolve_project_version(None, input(Some("3.3.0"), Some("1")), file, apple).unwrap(),
             Some(version("3.3.0", "1"))
         );
-        let unreadable = resolve_project_version(None, input(None, Some("16")), "f", apple);
+        let unreadable = resolve_project_version(None, input(None, Some("16")), file, apple);
         assert!(unreadable.unwrap_err().contains("give both"));
         let android = buildbridge_machines::validate_android_version;
         assert!(
-            resolve_project_version(current(), input(None, Some("1.0.3")), "f", android).is_err()
+            resolve_project_version(current(), input(None, Some("1.0.3")), file, android).is_err()
         );
+    }
+
+    #[test]
+    fn a_laranative_app_has_one_version_for_both_platforms() {
+        let root = std::env::temp_dir().join(format!(
+            "buildbridge-laranative-version-{}",
+            std::process::id()
+        ));
+        fs::create_dir_all(root.join("native")).unwrap();
+        fs::write(root.join("native/tauri.conf.json"), "{}").unwrap();
+        let env = root.join(".env");
+        fs::write(&env, "APP_KEY=kept\nNATIVE_APP_VERSION=1.2.3\n").unwrap();
+        let local_path = root.to_str().unwrap();
+        let layout = ProjectLayout {
+            kind: ProjectKind::LaraNative,
+            ..ProjectLayout::capacitor_default()
+        };
+        assert_eq!(
+            read_apple_project_version(local_path, &layout),
+            Some(version("1.2.3", "1.2.3"))
+        );
+        assert_eq!(
+            read_android_project_version(local_path, &layout),
+            Some(version("1.2.3", "1002003"))
+        );
+
+        // A new version brings its own number with it, and one that is given is kept.
+        let file = android_version_file(local_path, &layout);
+        let resolve = |version: Option<&str>, build: Option<&str>| {
+            resolve_project_version(
+                read_android_project_version(local_path, &layout),
+                input(version, build),
+                &file,
+                buildbridge_machines::validate_android_version,
+            )
+        };
+        assert_eq!(
+            resolve(Some("1.3.0"), None).unwrap(),
+            Some(version("1.3.0", "1003000"))
+        );
+        assert_eq!(
+            resolve(None, Some("14")).unwrap(),
+            Some(version("1.2.3", "14"))
+        );
+        assert!(resolve(Some("1.3"), None).is_err());
+
+        write_android_project_version(local_path, &layout, &version("1.3.0", "14")).unwrap();
+        assert_eq!(
+            fs::read_to_string(&env).unwrap(),
+            "APP_KEY=kept\nNATIVE_APP_VERSION=1.3.0\nNATIVE_APP_VERSION_CODE=14\n"
+        );
+        assert_eq!(
+            read_apple_project_version(local_path, &layout),
+            Some(version("1.3.0", "14"))
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

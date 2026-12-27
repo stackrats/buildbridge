@@ -265,18 +265,24 @@ pub(crate) async fn build_machine_view(
         resolved,
         signing.is_some(),
     );
-    let project_version = if profile.provider.is_macos() {
-        apple_workspace.as_ref().and_then(|workspace| {
-            read_apple_project_version(&workspace.local_path, &workspace.layout)
+    let version_file = if profile.provider.is_macos() {
+        apple_workspace.as_ref().map(|workspace| {
+            let file = apple_version_file(&workspace.local_path, &workspace.layout);
+            (&workspace.local_path, file)
         })
     } else {
         android
             .as_ref()
             .and_then(|android| android.workspace.as_ref())
-            .and_then(|workspace| {
-                read_android_project_version(&workspace.local_path, &workspace.layout)
+            .map(|workspace| {
+                let file = android_version_file(&workspace.local_path, &workspace.layout);
+                (&workspace.local_path, file)
             })
     };
+    let project_version = version_file
+        .as_ref()
+        .and_then(|(local_path, file)| read_project_version(local_path, file));
+    let project_version_file = version_file.map(|(_, file)| file.relative().to_string());
 
     Ok(MachineView {
         machine_id: paths.id.clone(),
@@ -292,6 +298,7 @@ pub(crate) async fn build_machine_view(
         guest,
         apple_workspace,
         project_version,
+        project_version_file,
         signing,
         archive,
         archive_env_set,

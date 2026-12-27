@@ -440,7 +440,7 @@ static void restore_keychain(
 }
 
 static int run_signed_archive(int argc, char **argv) {
-    if (argc != 11) {
+    if (argc != 12) {
         fprintf(stderr, "invalid_archive_arguments\n");
         return 1;
     }
@@ -512,7 +512,7 @@ static int run_signed_archive(int argc, char **argv) {
         "-scheme",
         argv[5],
         "-configuration",
-        "Release",
+        argv[11],
         "-destination",
         "generic/platform=iOS",
         "-archivePath",
@@ -674,7 +674,7 @@ static char *keychain_sign_flags(const char *keychain_path) {
  * keychain the archive uses. No export: the product stays in DerivedData for devicectl.
  */
 static int run_device_build(int argc, char **argv) {
-    if (argc != 8) {
+    if (argc != 9) {
         fprintf(stderr, "invalid_device_build_arguments\n");
         return 1;
     }
@@ -711,7 +711,7 @@ static int run_device_build(int argc, char **argv) {
         "-scheme",
         argv[5],
         "-configuration",
-        "Debug",
+        argv[8],
         "-destination",
         "generic/platform=iOS",
         "-derivedDataPath",

@@ -77,6 +77,7 @@ function baseView(overrides: Partial<MachineView> = {}): MachineView {
         },
         appleWorkspace: null,
         projectVersion: null,
+        projectVersionFile: null,
         signing: null,
         archive: null,
         archiveEnvSet: null,

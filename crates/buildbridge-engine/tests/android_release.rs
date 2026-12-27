@@ -181,6 +181,7 @@ async fn release_a_real_project() -> Result<(), String> {
                 &material,
                 None,
                 buildbridge_machines::AndroidReleaseOutputs::Both,
+                &[],
                 None,
                 &output,
                 |progress| {

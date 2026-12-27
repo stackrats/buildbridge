@@ -53,6 +53,7 @@ export function createNativeMacStore(backend: () => NativeBackend = useBackend) 
         startedAt: null as number | null,
         buildState: 'idle' as 'idle' | 'running' | 'stopped' | 'failed' | 'complete',
         projectPath: '',
+        nativeOnly: false,
         minXcode: '',
         minIosSdk: '',
         identitySha1: '',
@@ -72,6 +73,7 @@ export function createNativeMacStore(backend: () => NativeBackend = useBackend) 
 
     function loadDrafts(config: NativeMacConfig): void {
         state.projectPath = config.project?.path ?? '';
+        state.nativeOnly = config.project?.layout.nativeOnly ?? false;
         state.minXcode = config.project?.minXcodeVersion ?? '';
         state.minIosSdk = config.project?.minIosSdkVersion ?? '';
         state.identitySha1 = config.signing?.identitySha1 ?? '';
@@ -213,6 +215,7 @@ export function createNativeMacStore(backend: () => NativeBackend = useBackend) 
             return save('project', () =>
                 backend().approveNativeMacProject({
                     path: state.projectPath.trim(),
+                    nativeOnly: state.nativeOnly,
                     minXcodeVersion: state.minXcode.trim() || null,
                     minIosSdkVersion: state.minIosSdk.trim() || null,
                 }),

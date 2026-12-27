@@ -316,7 +316,7 @@ function cancelEdit(): void {
                         <Field
                             label="Project folder"
                             required
-                            hint="The folder holding the app's Xcode workspace or project, with an origin Git repository. Capacitor, Cordova, React Native, Expo and Flutter projects are recognised from their files."
+                            hint="The folder holding the app's Xcode workspace or project, with an origin Git repository. Capacitor, Cordova, React Native, Expo, Flutter, NativePHP and LaraNative projects are recognised from their files."
                         >
                             <PathField
                                 v-model="state.projectPath"
@@ -326,6 +326,10 @@ function cancelEdit(): void {
                                 :disabled="disabled"
                             />
                         </Field>
+                        <Checkbox v-model="state.nativeOnly" block :disabled="disabled">
+                            Build a LaraNative app without its web view, for one with native screens
+                            only
+                        </Checkbox>
                         <details>
                             <DisclosureSummary>
                                 Project compatibility requirements (optional)

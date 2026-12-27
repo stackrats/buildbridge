@@ -693,7 +693,11 @@ pub fn remove_android_home(home_dir: &Path) -> Result<(), ProviderError> {
 
 /// `docker exec` with a fixed script; values that are the user's travel as positional
 /// arguments after it, never inside it.
-fn container_exec_command(container_name: &str, script: &str, arguments: &[&str]) -> Command {
+pub(crate) fn container_exec_command(
+    container_name: &str,
+    script: &str,
+    arguments: &[&str],
+) -> Command {
     let mut command = docker_command();
     command.args([
         "exec",
@@ -741,17 +745,68 @@ fn set_container_project_version(
     layout: &ProjectLayout,
     version: &ProjectVersion,
 ) -> Result<(), ProviderError> {
+    if layout.kind == ProjectKind::LaraNative {
+        return set_container_laranative_version(container_name, workspace, version);
+    }
     let (relative, label): (String, &str) = if layout.kind == ProjectKind::Flutter {
         ("pubspec.yaml".to_string(), "pubspec")
-    } else if layout.kind == ProjectKind::LaraNative {
-        ("native/tauri.conf.json".to_string(), "Tauri configuration")
     } else {
         (android_script_relative(layout), "app module Gradle script")
     };
     let path = join_relative(workspace, &relative);
+    let contents = read_container_project_file(container_name, &path, &relative)?;
+    let rewritten = if layout.kind == ProjectKind::Flutter {
+        set_pubspec_project_version(&contents, version)
+    } else {
+        set_gradle_project_version(&contents, version)
+    }
+    .map_err(ProviderError::AndroidToolchain)?;
+    stream_bytes_to_container(container_name, rewritten.as_bytes(), &path, label)
+}
+
+/// The same for a LaraNative app, whose `.env` settings are written into its Tauri
+/// configuration before every build, so a version that is only in the second would be lost.
+fn set_container_laranative_version(
+    container_name: &str,
+    workspace: &str,
+    version: &ProjectVersion,
+) -> Result<(), ProviderError> {
+    let read = |relative: &str| {
+        let path = join_relative(workspace, relative);
+        read_container_project_file(container_name, &path, relative)
+    };
+    let config = read("native/tauri.conf.json")?;
+    let env = read(".env").unwrap_or_default();
+    let write = |relative: &str, contents: Result<String, String>| {
+        stream_bytes_to_container(
+            container_name,
+            contents
+                .map_err(ProviderError::AndroidToolchain)?
+                .as_bytes(),
+            &join_relative(workspace, relative),
+            "project version",
+        )
+    };
+    if let Some(app) = LaraNativeApp::from_files(&env, &config)
+        && app.version_file() == ".env"
+    {
+        write(".env", app.with_version(&env, version, true))?;
+    }
+    write(
+        "native/tauri.conf.json",
+        set_tauri_android_project_version(&config, version),
+    )
+}
+
+/// One file of the synced project, whole.
+fn read_container_project_file(
+    container_name: &str,
+    path: &str,
+    relative: &str,
+) -> Result<String, ProviderError> {
     let script = format!(
         "set -eu; /bin/test -f {0}; /bin/cat {0}",
-        shell_single_quote(&path)
+        shell_single_quote(path)
     );
     let output = container_exec_command(container_name, &script, &[])
         .tracked_output()
@@ -761,18 +816,9 @@ fn set_container_project_version(
             "the synced project has no {relative} to write the version into; synchronize the project again"
         )));
     }
-    let contents = String::from_utf8(output.stdout).map_err(|_| {
-        ProviderError::AndroidToolchain(format!("the synced {label} is not UTF-8 text"))
-    })?;
-    let rewritten = if layout.kind == ProjectKind::Flutter {
-        set_pubspec_project_version(&contents, version)
-    } else if layout.kind == ProjectKind::LaraNative {
-        set_tauri_android_project_version(&contents, version)
-    } else {
-        set_gradle_project_version(&contents, version)
-    }
-    .map_err(ProviderError::AndroidToolchain)?;
-    stream_bytes_to_container(container_name, rewritten.as_bytes(), &path, label)
+    String::from_utf8(output.stdout).map_err(|_| {
+        ProviderError::AndroidToolchain(format!("the synced {relative} is not UTF-8 text"))
+    })
 }
 
 /// Writes bytes into the container as an owner-only file, through the exec's stdin.
@@ -989,11 +1035,8 @@ pub(crate) fn validate_android_project(
             "the approved project is not a directory".to_string(),
         ));
     }
-    if layout.kind.uses_javascript() && !workspace_path.join("package.json").is_file() {
-        return Err(ProviderError::AndroidToolchain(
-            "the approved project must contain package.json".to_string(),
-        ));
-    }
+    crate::workspace::validate_package(&workspace_path, layout)
+        .map_err(ProviderError::AndroidToolchain)?;
     if !layout.kind.generates_native_projects() {
         let wrapper = join_relative(&android.root, "gradlew");
         if android.wrapper && !workspace_path.join(&wrapper).is_file() {
@@ -1120,12 +1163,14 @@ pub(crate) fn android_build_log_is_diagnostic(line: &str) -> bool {
 }
 
 /// Synchronizes the approved project into the container: the same bounded, secret-filtered
-/// snapshot the macOS guest gets, streamed through the exec and extracted atomically.
+/// snapshot the macOS guest gets, streamed through the exec and extracted atomically, with the
+/// project's own settings beside it when they are built into the app.
 pub fn sync_android_workspace<F>(
     container_name: &str,
     workspace_path: &Path,
     layout: &ProjectLayout,
     env: Option<&GuestEnvFiles>,
+    project_env: Option<&str>,
     mut on_progress: F,
 ) -> Result<WorkspaceSyncResult, ProviderError>
 where
@@ -1211,6 +1256,22 @@ where
         "set -eu; /bin/mkdir -p '{staging}'; /usr/bin/tar -xzf '{archive}' -C '{staging}'; {checks}/bin/rm -rf '{workspace}.previous'; if /bin/test -d '{workspace}'; then /bin/mv '{workspace}' '{workspace}.previous'; fi; /bin/mv '{staging}' '{workspace}'; if /bin/test -f '{env_file}'; then /bin/mv '{env_file}' '{workspace}/.env.production.local'; /bin/chmod 600 '{workspace}/.env.production.local'; fi; if /bin/test -f '{env_shell}'; then /bin/mkdir -p '{workspace}/.buildbridge'; /bin/mv '{env_shell}' '{workspace}/.buildbridge/env.sh'; /bin/chmod 600 '{workspace}/.buildbridge/env.sh'; fi; /bin/rm -f '{archive}'; /bin/rm -rf '{workspace}.previous'"
     );
     run_container_command(container_name, &extract)?;
+    if let Some(project_env) = project_env {
+        on_progress(android_progress(
+            AndroidBuildPhase::Extracting,
+            archive_bytes,
+            archive_bytes,
+            started_at,
+            "Sending the project's own settings to the container workspace.",
+            Some(PROJECT_ENV_NOTE.to_string()),
+        ));
+        stream_bytes_to_container(
+            container_name,
+            project_env.as_bytes(),
+            &format!("{workspace}/.env"),
+            "project settings",
+        )?;
+    }
 
     Ok(WorkspaceSyncResult {
         guest_path: workspace,
@@ -1379,7 +1440,7 @@ where
     }
     let prepare_tools = android_tools_preparation(
         &toolchain,
-        layout.kind.uses_javascript(),
+        layout.uses_javascript(),
         !android_has_wrapper(layout),
     );
     let environment = android_recipe_environment(&toolchain);
@@ -1389,12 +1450,25 @@ where
         workspace,
         ..
     } = &toolchain;
-    let prepare_project =
-        android_prepare_script(layout, workspace, &toolchain.recipe_tools(), version, false);
+    let architectures = crate::laranative::android_architectures(&[], false);
+    let laranative_tools = crate::laranative::tools_preparation(
+        layout,
+        workspace,
+        &toolchain.recipe_tools(),
+        &architectures,
+    );
+    let prepare_project = android_prepare_script(
+        layout,
+        workspace,
+        &toolchain.recipe_tools(),
+        version,
+        &architectures,
+        false,
+    );
     let build_dir = android_build_dir(layout, workspace);
     let build_dir_argument = shell_single_quote(&build_dir);
     let build_command = if layout.kind == ProjectKind::LaraNative {
-        crate::recipes::laranative_android_build(workspace, true, false)
+        crate::laranative::android_build(layout, workspace, true, false, &architectures)
     } else {
         let gradle_dir = shell_single_quote(&android_gradle_dir(layout, workspace));
         let debug_gradle = android_gradle_command(
@@ -1419,7 +1493,7 @@ fi
 
 phase preparing_tools
 {prepare_tools}
-
+{laranative_tools}
 {prepare_project}
 phase building
 {jdk}(
@@ -1818,6 +1892,7 @@ fn selected_android_release_bytes(
 /// Builds and verifies a signed Android release, retaining only the selected files. A
 /// requested version is written into the synced app module's Gradle script first, the same
 /// edit the engine makes in the project on the host, and the signed APK is checked against it.
+/// The architectures choose a LaraNative app's native code; none means phones alone.
 #[allow(clippy::too_many_arguments)]
 pub fn run_signed_android_release<F>(
     container_name: &str,
@@ -1825,6 +1900,7 @@ pub fn run_signed_android_release<F>(
     signing: &AndroidSigningMaterial,
     env: Option<&GuestEnvFiles>,
     outputs: AndroidReleaseOutputs,
+    architectures: &[AndroidArchitecture],
     version: Option<&ProjectVersion>,
     output_directory: &Path,
     mut on_progress: F,
@@ -1833,6 +1909,13 @@ where
     F: FnMut(AndroidReleaseProgress),
 {
     validate_layout(layout).map_err(|error| ProviderError::AndroidToolchain(error.to_string()))?;
+    if !architectures.is_empty() && layout.kind != ProjectKind::LaraNative {
+        return Err(ProviderError::AndroidToolchain(format!(
+            "Choosing processors is for LaraNative apps; this {} project's Gradle build decides its own.",
+            layout.kind.label()
+        )));
+    }
+    let architectures = crate::laranative::android_architectures(architectures, true);
     let keystore = read_signing_keystore(signing)?;
     if let Some(version) = version {
         validate_android_version(version).map_err(ProviderError::AndroidToolchain)?;
@@ -1855,7 +1938,7 @@ where
     let toolchain = android_toolchain(HOME_CONTAINER_DIR);
     let prepare_tools = android_tools_preparation(
         &toolchain,
-        layout.kind.uses_javascript(),
+        layout.uses_javascript(),
         !android_has_wrapper(layout),
     );
     let environment = android_recipe_environment(&toolchain);
@@ -1966,15 +2049,33 @@ where
     // The framework's own preparation runs before the release the way it runs before the
     // debug build, since the snapshot alone is not yet a buildable native project for every
     // kind; dependencies are already installed by the debug build this release follows.
-    let prepare_project =
-        android_prepare_script(layout, workspace, &toolchain.recipe_tools(), version, true);
+    let laranative_tools = crate::laranative::tools_preparation(
+        layout,
+        workspace,
+        &toolchain.recipe_tools(),
+        &architectures,
+    );
+    let prepare_project = android_prepare_script(
+        layout,
+        workspace,
+        &toolchain.recipe_tools(),
+        version,
+        &architectures,
+        true,
+    );
     let build_dir = shell_single_quote(&android_build_dir(layout, workspace));
     let key_alias = shell_single_quote(&signing.key_alias);
     let build_aab = if outputs.includes_aab() { "1" } else { "0" };
     // A release APK remains an internal inspection artifact for AAB-only builds: aapt2
     // reads its effective application ID/version, and apksigner proves its signing key.
     let build_command = if layout.kind == ProjectKind::LaraNative {
-        crate::recipes::laranative_android_build(workspace, false, outputs.includes_aab())
+        crate::laranative::android_build(
+            layout,
+            workspace,
+            false,
+            outputs.includes_aab(),
+            &architectures,
+        )
     } else {
         let tasks = if outputs.includes_aab() {
             format!(
@@ -2004,7 +2105,7 @@ if /bin/test -f "{workspace}/.buildbridge/env.sh"; then
     . "{workspace}/.buildbridge/env.sh"
 fi
 {prepare_tools}
-keystore="{signing_dir}/release.keystore"
+{laranative_tools}keystore="{signing_dir}/release.keystore"
 store_pass="{signing_dir}/store.pass"
 key_pass="{signing_dir}/key.pass"
 /bin/test -f "$keystore"

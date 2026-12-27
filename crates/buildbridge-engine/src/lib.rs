@@ -14,16 +14,16 @@ pub use buildbridge_contract::{
 };
 pub use buildbridge_contract::{SharingGrant, SharingInvitation, SharingState};
 pub use buildbridge_machines::{
-    AndroidArtifact, AndroidBuildPhase, AndroidBuildProgress, AndroidBuildResult,
-    AndroidKeystoreSummary, AndroidReleaseOutputs, AndroidReleasePhase, AndroidReleaseProgress,
-    AndroidReleaseResult, AndroidSigningAlgorithm, AndroidSigningMaterial, AndroidToolchainSummary,
-    AppleArchiveArtifact, AppleArchiveProgress, AppleArchiveResult, AppleDeviceRunProgress,
-    AppleDeviceRunResult, AppleProjectProgress, AppleSmokeBuildResult, ContainerState,
-    GuestDiagnostics, GuestEnvFiles, GuestOptimization, GuestSshStatus, GuestTrustState,
-    HostPrerequisites, MacOsRelease, MachineConfig, MachinePlatform, MachineProvider,
-    OperationScope, PackageManager, PodfileLockChanges, ProjectKind, ProjectLayout, ProjectVersion,
-    RuntimeStatus, SigningProvisioningProgress, SigningProvisioningResult, UnsignedBuildTarget,
-    WorkspaceSyncResult, XcodeImportProgress,
+    AndroidArchitecture, AndroidArtifact, AndroidBuildPhase, AndroidBuildProgress,
+    AndroidBuildResult, AndroidKeystoreSummary, AndroidReleaseOutputs, AndroidReleasePhase,
+    AndroidReleaseProgress, AndroidReleaseResult, AndroidSigningAlgorithm, AndroidSigningMaterial,
+    AndroidToolchainSummary, AppleArchiveArtifact, AppleArchivePhase, AppleArchiveProgress,
+    AppleArchiveResult, AppleDeviceRunProgress, AppleDeviceRunResult, AppleProjectProgress,
+    AppleSmokeBuildResult, ContainerState, GuestDiagnostics, GuestEnvFiles, GuestOptimization,
+    GuestSshStatus, GuestTrustState, HostPrerequisites, MacOsRelease, MachineConfig,
+    MachinePlatform, MachineProvider, OperationScope, PackageManager, PodfileLockChanges,
+    ProjectKind, ProjectLayout, ProjectVersion, RuntimeStatus, SigningProvisioningProgress,
+    SigningProvisioningResult, UnsignedBuildTarget, WorkspaceSyncResult, XcodeImportProgress,
 };
 use buildbridge_runner::{ApiClient, execute};
 use keyring::Entry;
@@ -590,6 +590,9 @@ pub struct ApproveAppleWorkspaceInput {
     /// otherwise.
     #[serde(default)]
     scheme: Option<String>,
+    /// Whether to build a LaraNative app without its web view.
+    #[serde(default)]
+    native_only: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -713,6 +716,8 @@ pub struct MachineView {
     /// approved, or when it does not declare exactly one of each. A build that asks for a
     /// different one writes it back into those files.
     project_version: Option<ProjectVersion>,
+    /// The file that version is in, relative to the project, once one is approved.
+    project_version_file: Option<String>,
     signing: Option<SigningProvisioningResult>,
     archive: Option<AppleArchiveResult>,
     /// The env set the retained archive was built with, if any.
@@ -758,6 +763,9 @@ pub struct ApproveAndroidWorkspaceInput {
     /// as `:app`; the one called app, or the only one, otherwise.
     #[serde(default)]
     module: Option<String>,
+    /// Whether to build a LaraNative app without its web view.
+    #[serde(default)]
+    native_only: bool,
 }
 
 /// The project approved on an Android machine: any project with a Gradle application module,

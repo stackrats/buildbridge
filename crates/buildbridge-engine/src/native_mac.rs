@@ -56,6 +56,9 @@ pub struct NativeMacSigning {
 #[serde(rename_all = "camelCase")]
 pub struct NativeMacProjectInput {
     pub path: String,
+    /// Whether to build a LaraNative app without its web view.
+    #[serde(default)]
+    pub native_only: bool,
     #[serde(default)]
     pub min_xcode_version: Option<String>,
     #[serde(default)]
@@ -352,7 +355,8 @@ pub async fn native_mac_status(app: &Engine) -> Result<NativeMacStatus, String> 
     let probe_key = config_path(app);
     tokio::task::spawn_blocking(move || {
         let probe = cached_probe(probe_key);
-        let toolchain = probe.toolchain;
+        let mut toolchain = probe.toolchain;
+        toolchain.issues.extend(toolchain.missing_tools(config.project.as_ref().map(|project| &project.layout)));
         let mut issues = toolchain.issues.clone();
         let mut compatibility_warnings = Vec::new();
         let supported = cfg!(target_os = "macos");
@@ -363,7 +367,7 @@ pub async fn native_mac_status(app: &Engine) -> Result<NativeMacStatus, String> 
             let minimums = check_owner_minimums(project, &toolchain);
             issues.extend(minimums.0);
             compatibility_warnings.extend(minimums.1);
-            match inspect_apple_workspace(&project.path, Some(&project.scheme)) {
+            match inspect_apple_workspace(&project.path, Some(&project.scheme), project.layout.native_only) {
                 Ok(workspace) => {
                     if workspace.bundle_identifier.as_deref() != Some(&project.bundle_identifier) || workspace.development_team != project.development_team { compatibility_warnings.push("Local checkout: its signing settings differ from the approved project. Requested commits must still match the saved approval; approve the changed project to build its new identity.".to_string()); }
                     let compatibility = check_compatibility(project, &workspace.layout, Path::new(&project.path), &toolchain);
@@ -410,12 +414,11 @@ pub async fn approve_native_mac_project(
         let _operation = operation;
         validate_minimum(input.min_xcode_version.as_deref())?;
         validate_minimum(input.min_ios_sdk_version.as_deref())?;
-        let workspace = inspect_apple_workspace(&input.path, None)?;
+        let workspace = inspect_apple_workspace(&input.path, None, input.native_only)?;
         let repository = native::native_repository_for(Path::new(&workspace.local_path))?;
-        let bundle_identifier = workspace.bundle_identifier.ok_or_else(|| {
-            "Set a concrete Release bundle identifier in this project's Xcode settings first."
-                .to_string()
-        })?;
+        let bundle_identifier = workspace
+            .bundle_identifier
+            .ok_or_else(|| undetected_bundle_identifier(&workspace.layout))?;
         let project = NativeMacProject {
             path: workspace.local_path,
             name: workspace.name,
@@ -653,6 +656,8 @@ pub(crate) async fn run_authorized_native_mac_build(
         let _operation = operation;
         let toolchain = native::probe_native_mac();
         if !toolchain.issues.is_empty() { return Err(toolchain.issues.join("\n")); }
+        let missing = toolchain.missing_tools(Some(&project.layout));
+        if !missing.is_empty() { return Err(missing.join("\n")); }
         let compatible = check_owner_minimums(&project, &toolchain);
         if !compatible.0.is_empty() { return Err(compatible.0.join("\n")); }
         let parent = builds_root(&app);
@@ -667,7 +672,9 @@ pub(crate) async fn run_authorized_native_mac_build(
         let checkout = staging.join("Source");
         native::checkout_native_commit(&project.repository, &input.commit, &checkout, |line| progress(&app, "source", "Fetch the approved source commit", Some(line)))?;
         validate_source_links(&checkout)?;
-        let fetched = inspect_apple_workspace(checkout.to_str().ok_or_else(|| "The native build directory is not UTF-8.".to_string())?, Some(&project.scheme))?;
+        // A LaraNative app is built with settings from its .env, which is not in the commit.
+        write_laranative_settings(&checkout, &project.path, &project.layout)?;
+        let fetched = inspect_apple_workspace(checkout.to_str().ok_or_else(|| "The native build directory is not UTF-8.".to_string())?, Some(&project.scheme), project.layout.native_only)?;
         if fetched.bundle_identifier.as_deref() != Some(&project.bundle_identifier) || fetched.development_team != project.development_team { return Err("This commit changes the approved project's bundle identifier or team. The Mac owner must approve the updated project first.".to_string()); }
         let compatibility = check_compatibility(&project, &fetched.layout, &checkout, &toolchain);
         if !compatibility.0.is_empty() { return Err(compatibility.0.join("\n")); }
@@ -690,7 +697,11 @@ pub(crate) async fn run_authorized_native_mac_build(
         } else { None };
         let output = staging.join("Artifacts");
         let recipe = native::NativeBuildRecipe { project: &checkout, layout: &fetched.layout, staging: &staging, output: &output, developer_directory: toolchain.developer_directory.as_deref().ok_or_else(|| "Select Xcode on this Mac first.".to_string())?, bundle_identifier: &project.bundle_identifier, team: signing.as_ref().map(|s| s.profile.team_identifier.as_str()).or(project.development_team.as_deref()).unwrap_or_default(), signing: signing.as_ref().map(|s| (s.identity_sha1.as_str(), &s.profile)), environment: &environment, secrets: &secrets };
-        let (mut artifacts, output_tail) = native::run_native_recipe(recipe, |phase, label, line| progress(&app, phase, label, line))?;
+        let (mut artifacts, mut output_tail) = native::run_native_recipe(recipe, |phase, label, line| progress(&app, phase, label, line))?;
+        if project.layout.kind == ProjectKind::LaraNative && !artifacts.is_empty() && let Some(version) = read_apple_project_version(&checkout.to_string_lossy(), &project.layout) {
+            let built = fs::read_to_string(checkout.join(buildbridge_machines::UPDATES_FILE)).ok();
+            output_tail.extend(record_laranative_updates(&project.path, built, &version, false));
+        }
         if _operation.scope.is_cancelled() { return Err(CANCELLED_MESSAGE.to_string()); }
         if !artifacts.is_empty() {
             let retained = parent.join(&build_id);
@@ -1027,7 +1038,7 @@ fn check_compatibility(
                 }
             }
         }
-        None if layout.kind.uses_javascript() => issues.push(
+        None if layout.uses_javascript() => issues.push(
             "Could not inspect the commit's package.json before running its build.".to_string(),
         ),
         None => {}

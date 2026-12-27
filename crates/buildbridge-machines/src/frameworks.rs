@@ -65,7 +65,8 @@ pub(crate) struct Framework {
     pub(crate) ios_dirs: &'static [&'static str],
     /// Where the Gradle root is looked for, in the same way.
     pub(crate) android_dirs: &'static [&'static str],
-    /// Whether the project installs dependencies with a JavaScript package manager.
+    /// Whether the project installs dependencies with a JavaScript package manager, when it has
+    /// a `package.json`; every kind but LaraNative always has one.
     pub(crate) javascript: bool,
     /// Whether a build produces web assets, so that choosing an environment for a build means
     /// building them again.
@@ -182,26 +183,19 @@ pub(crate) const FRAMEWORKS: &[Framework] = &[
         missing_native: "This NativePHP project has no nativephp/ios or nativephp/android project yet. Run `php artisan native:install` in it and approve it again.",
     },
     Framework {
+        // A Laravel Rust or Laravel Go app with a Tauri shell in `native/`. The `laranative`
+        // command writes `native/gen` the first time a platform is built, so the projects are
+        // named here whether they are committed or not. The app need not have a frontend that
+        // Node builds, or any at all.
         kind: ProjectKind::LaraNative,
         label: "LaraNative",
-        detect: |markers| {
-            markers.has_file("Cargo.toml")
-                && markers.has_file("native/tauri.conf.json")
-                && std::fs::read_to_string(markers.root.join("native/Cargo.toml")).is_ok_and(
-                    |manifest| {
-                        manifest.lines().any(|line| {
-                            line.split_once('=')
-                                .is_some_and(|(name, _)| name.trim() == "laranative-runtime")
-                        })
-                    },
-                )
-        },
+        detect: |markers| crate::laranative::is_laranative(markers.root),
         ios_dirs: &["native/gen/apple"],
         android_dirs: &["native/gen/android"],
         javascript: true,
         web_assets: true,
-        predict: None,
-        missing_native: "Generate the LaraNative shell with `cargo tauri ios init` on macOS or `cargo tauri android init` from the app's native directory, then approve it again.",
+        predict: Some(crate::laranative::predicted_projects),
+        missing_native: "",
     },
     Framework {
         kind: ProjectKind::Native,

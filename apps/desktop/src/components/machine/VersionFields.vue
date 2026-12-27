@@ -51,7 +51,9 @@ const current = computed(() => draft.value.version ?? project.value);
 const labels = computed(() => ({
     version: 'Version',
     build: 'Build number',
-    file: android.value ? 'android/app/build.gradle' : 'ios/App/App.xcodeproj/project.pbxproj',
+    file:
+        view.value.projectVersionFile ??
+        (android.value ? 'android/app/build.gradle' : 'ios/App/App.xcodeproj/project.pbxproj'),
     buildHint: android.value
         ? 'Google Play accepts an upload only with a higher version code than any it has already received.'
         : 'App Store Connect and TestFlight accept an upload only with a higher build number than the last one for this version.',

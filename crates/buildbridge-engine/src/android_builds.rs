@@ -11,7 +11,11 @@ pub async fn approve_android_workspace(
 ) -> Result<MachineView, String> {
     let paths = MachinePaths::resolve(app, &machine_id)?;
     ensure_android_machine(app, &machine_id)?;
-    let approved = inspect_android_workspace(input.path.trim(), input.module.as_deref())?;
+    let approved = inspect_android_workspace(
+        input.path.trim(),
+        input.module.as_deref(),
+        input.native_only,
+    )?;
     let guard = begin_machine_operation(app, &machine_id, "approving_android_workspace")?;
     let workspace = match load_android_workspace(&paths)? {
         Some(existing) if existing.local_path == approved.local_path => StoredAndroidWorkspace {
@@ -90,11 +94,13 @@ pub(crate) async fn sync_android_workspace_with_env(
     let cancel_probe = Arc::clone(&scope);
     let joined = tokio::task::spawn_blocking(move || {
         let _operation = buildbridge_machines::enter_operation(scope);
+        let project_env = buildbridge_machines::laranative_phone_env(&workspace_path, &layout);
         buildbridge_machines::sync_android_workspace(
             &container_name,
             &workspace_path,
             &layout,
             env_files.as_ref(),
+            project_env.as_deref(),
             |progress: AndroidBuildProgress| {
                 emit_machine_progress(
                     &event_app,
@@ -232,13 +238,16 @@ pub async fn run_android_debug_build(
 /// The signed release: the attached kit's upload key signs the release bundle and APK, and
 /// both are retained under the machine's artifacts with their checksums. A requested version
 /// is written into the project on the host and into the synced copy in the container, so
-/// the project and the release say the same thing without a new sync.
+/// the project and the release say the same thing without a new sync. The architectures are for
+/// a LaraNative app, whose Rust is compiled for each processor its release runs on: phones
+/// unless they say otherwise.
 pub async fn run_android_signed_release(
     app: &Engine,
     machine_id: String,
     env_set_id: Option<String>,
     outputs: Option<AndroidReleaseOutputs>,
     version: Option<ProjectVersionInput>,
+    architectures: Option<Vec<AndroidArchitecture>>,
 ) -> Result<RunAndroidReleaseResult, String> {
     let paths = MachinePaths::resolve(app, &machine_id)?;
     ensure_android_machine(app, &machine_id)?;
@@ -281,16 +290,19 @@ pub async fn run_android_signed_release(
     let operation_output_directory = output_directory.clone();
     let env_set_name = chosen_env.as_ref().map(|(name, _)| name.clone());
     let layout = workspace.layout.clone();
+    let local_path = workspace.local_path.clone();
     let scope = guard.scope();
     let cancel_probe = Arc::clone(&scope);
     let joined = tokio::task::spawn_blocking(move || {
         let _operation = buildbridge_machines::enter_operation(scope);
-        buildbridge_machines::run_signed_android_release(
+        let started_at = std::time::Instant::now();
+        let mut release = buildbridge_machines::run_signed_android_release(
             &container_name,
             &layout,
             &signing,
             chosen_env.as_ref().map(|(_, files)| files),
             outputs.unwrap_or_default(),
+            &architectures.unwrap_or_default(),
             requested_version.as_ref(),
             &operation_output_directory,
             |progress: AndroidReleaseProgress| {
@@ -302,7 +314,35 @@ pub async fn run_android_signed_release(
                 );
             },
         )
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+        if layout.kind == ProjectKind::LaraNative {
+            let note = record_laranative_updates(
+                &local_path,
+                buildbridge_machines::android_laranative_updates(&container_name),
+                &ProjectVersion {
+                    version: release.version_name.clone(),
+                    build: release.version_code.clone(),
+                },
+                true,
+            );
+            if let Some(note) = note {
+                emit_machine_progress(
+                    &event_app,
+                    ANDROID_RELEASE_PROGRESS_EVENT,
+                    &event_machine_id,
+                    AndroidReleaseProgress {
+                        phase: AndroidReleasePhase::Completed,
+                        completed_bytes: 0,
+                        total_bytes: 0,
+                        elapsed_seconds: started_at.elapsed().as_secs(),
+                        detail: "The release is ready.".to_string(),
+                        log_line: Some(note.clone()),
+                    },
+                );
+                release.output_tail.push(note);
+            }
+        }
+        Ok(release)
     })
     .await
     .map_err(|error| error.to_string());
@@ -439,7 +479,7 @@ mod operation_tests {
                 run_android_debug_build(&app, id.clone(), false, None, None)
                     .await
                     .unwrap_err(),
-                run_android_signed_release(&app, id.clone(), None, None, None)
+                run_android_signed_release(&app, id.clone(), None, None, None, None)
                     .await
                     .unwrap_err(),
                 sync_android_workspace(&app, id.clone()).await.unwrap_err(),

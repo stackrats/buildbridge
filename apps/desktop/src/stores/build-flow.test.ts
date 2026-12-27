@@ -57,14 +57,53 @@ describe('Android release file selection', () => {
             );
             // The release carries the version the project declares, so the artifact matches
             // what the panel showed even when the snapshot is older.
-            expect(machines.signedRelease).toHaveBeenCalledWith('pixel-builder', null, outputs, {
-                version: '3.2.0',
-                build: '12',
-            });
+            expect(machines.signedRelease).toHaveBeenCalledWith(
+                'pixel-builder',
+                null,
+                outputs,
+                {
+                    version: '3.2.0',
+                    build: '12',
+                },
+                null,
+            );
             expect(store.builds['pixel-builder']?.status).toBe('complete');
             expect(store.builds['pixel-builder']?.request.androidAllowHttp).toBe(false);
         },
     );
+});
+
+describe('LaraNative release processors', () => {
+    beforeEach(() => {
+        vi.resetModules();
+        vi.clearAllMocks();
+    });
+
+    it('asks for current phones unless the release step says otherwise', async () => {
+        const view = await createMockBackend().getMachine('pixel-builder');
+        view.android!.workspace!.layout.kind = 'lara-native';
+        machines.session.mockReturnValue({ view, operation: null, error: null });
+        machines.debugBuild.mockResolvedValue({ view });
+        machines.signedRelease.mockResolvedValue({ view });
+        const { useBuildFlowStore } = await import('./build-flow');
+        const store = useBuildFlowStore();
+        const draft = store.draft('pixel-builder');
+        const start = () =>
+            store.start(
+                'pixel-builder',
+                { ...draft, source: 'snapshot', outcome: 'release' },
+                null,
+            );
+
+        await start();
+        expect(machines.signedRelease.mock.lastCall?.[4]).toEqual(['aarch64']);
+        draft.androidProcessors = 'emulators';
+        await start();
+        expect(machines.signedRelease.mock.lastCall?.[4]).toEqual(['aarch64', 'x86_64']);
+
+        view.android!.workspace!.localPath = '/home/you/another-app';
+        expect(store.draft('pixel-builder').androidProcessors).toBe('phones');
+    });
 });
 
 describe('Android build and run', () => {

@@ -8,6 +8,11 @@ import { formatBytes, percent } from '../../../lib/format';
 import { requestedVersion, type BuildRequest } from '../../../model/build-flow';
 import type { JourneyStep } from '../../../model/steps';
 import { androidReleasePhaseLabel } from '../../../model/phases';
+import {
+    androidProcessorOptions,
+    releaseArchitectures,
+    type AndroidProcessors,
+} from '../../../model/android-processors';
 import { hasWebAssets } from '../../../model/project-layout';
 import { describeSnapshot } from '../../../model/snapshot';
 import { androidOutputLabel, androidOutputOptions } from '../../../model/android-outputs';
@@ -62,6 +67,14 @@ const outputs = computed<AndroidReleaseOutputs>({
     },
 });
 
+const processors = computed<AndroidProcessors>({
+    get: () => draft.androidProcessors ?? 'phones',
+    set: (value) => {
+        draft.androidProcessors = value;
+    },
+});
+const laraNative = computed(() => workspace.value?.layout.kind === 'lara-native');
+
 const envs = useEnvSetsStore();
 const attachedEnvSet = computed(() => view.value.envSet);
 const envSetId = ref(attachedEnvSet.value?.id ?? '');
@@ -103,6 +116,7 @@ function build(): void {
                 target: 'device_sdk',
                 envSetId: envSetId.value || null,
                 androidOutputs: outputs.value,
+                androidProcessors: processors.value,
                 androidAllowHttp: draft.androidAllowHttp,
                 version: draft.version ?? null,
             },
@@ -115,6 +129,7 @@ function build(): void {
         envSetId.value || null,
         outputs.value,
         requestedVersion(view.value, draft),
+        releaseArchitectures(workspace.value?.layout, processors.value),
     );
 }
 
@@ -383,6 +398,17 @@ async function clear(): Promise<void> {
                     hint="AAB for Google Play; APK for direct installation."
                 >
                     <Select v-model="outputs" :disabled="busy" :options="androidOutputOptions" />
+                </Field>
+                <Field
+                    v-if="laraNative"
+                    label="Processors"
+                    hint="Your app's Rust is compiled for each one, which makes the build longer and the APK larger."
+                >
+                    <Select
+                        v-model="processors"
+                        :disabled="busy"
+                        :options="androidProcessorOptions"
+                    />
                 </Field>
             </div>
             <KeyValue :items="recipe" :columns="3" />

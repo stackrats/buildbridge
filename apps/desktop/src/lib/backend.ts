@@ -103,11 +103,15 @@ export interface Backend {
     activateXcode(machineId: string, password: string | null): Promise<T.MachineView>;
     provisionSigning(machineId: string): Promise<T.MachineView>;
     clearGuestSigning(machineId: string): Promise<T.MachineView>;
-    /** Approves the folder; `scheme` picks one of the shared schemes when the project offers several. */
+    /**
+     * Approves the folder; `scheme` picks one of the shared schemes when the project offers
+     * several, and `nativeOnly` builds a LaraNative app without its web view.
+     */
     approveWorkspace(
         machineId: string,
         path: string,
         scheme?: string | null,
+        nativeOnly?: boolean,
     ): Promise<T.MachineView>;
     clearWorkspace(machineId: string): Promise<T.MachineView>;
     syncWorkspace(machineId: string): Promise<T.SyncAppleWorkspaceResult>;
@@ -149,11 +153,15 @@ export interface Backend {
     clearArchive(machineId: string): Promise<T.MachineView>;
 
     /** The Android machine's project: the same verbs, into the toolchain container. */
-    /** Approves the folder; `module` picks an application module, as `:app`, when the project has several. */
+    /**
+     * Approves the folder; `module` picks an application module, as `:app`, when the project has
+     * several, and `nativeOnly` builds a LaraNative app without its web view.
+     */
     approveAndroidWorkspace(
         machineId: string,
         path: string,
         module?: string | null,
+        nativeOnly?: boolean,
     ): Promise<T.MachineView>;
     clearAndroidWorkspace(machineId: string): Promise<T.MachineView>;
     syncAndroidWorkspace(machineId: string): Promise<T.SyncAndroidWorkspaceResult>;
@@ -166,13 +174,15 @@ export interface Backend {
     ): Promise<T.RunAndroidBuildResult>;
     /**
      * Selected signed release files, both by default, with the attached kit's key. `version`
-     * sets the version name and code in the project and in this release.
+     * sets the version name and code in the project and in this release. `architectures` is for
+     * a LaraNative app, whose release is built for current phones otherwise.
      */
     runAndroidRelease(
         machineId: string,
         envSetId: string | null,
         outputs?: T.AndroidReleaseOutputs,
         version?: T.ProjectVersionInput | null,
+        architectures?: T.AndroidArchitecture[] | null,
     ): Promise<T.RunAndroidReleaseResult>;
     revealAndroidRelease(machineId: string): Promise<void>;
     clearAndroidRelease(machineId: string): Promise<T.MachineView>;
@@ -407,8 +417,8 @@ async function createTauriBackend(): Promise<Backend> {
             invoke('activate_mac_xcode', { machineId, input: { password } }),
         provisionSigning: (machineId) => invoke('provision_mac_signing', { machineId }),
         clearGuestSigning: (machineId) => invoke('clear_mac_guest_signing', { machineId }),
-        approveWorkspace: (machineId, path, scheme = null) =>
-            invoke('approve_apple_workspace', { machineId, input: { path, scheme } }),
+        approveWorkspace: (machineId, path, scheme = null, nativeOnly = false) =>
+            invoke('approve_apple_workspace', { machineId, input: { path, scheme, nativeOnly } }),
         clearWorkspace: (machineId) => invoke('clear_apple_workspace', { machineId }),
         syncWorkspace: (machineId) => invoke('sync_apple_workspace', { machineId }),
         runSmokeBuild: (machineId, target, version = null) =>
@@ -427,8 +437,8 @@ async function createTauriBackend(): Promise<Backend> {
         installGuestTransporter: (machineId) => invoke('install_guest_transporter', { machineId }),
         revealArchive: (machineId) => invoke('reveal_apple_archive', { machineId }),
         clearArchive: (machineId) => invoke('clear_apple_archive', { machineId }),
-        approveAndroidWorkspace: (machineId, path, module = null) =>
-            invoke('approve_android_workspace', { machineId, input: { path, module } }),
+        approveAndroidWorkspace: (machineId, path, module = null, nativeOnly = false) =>
+            invoke('approve_android_workspace', { machineId, input: { path, module, nativeOnly } }),
         clearAndroidWorkspace: (machineId) => invoke('clear_android_workspace', { machineId }),
         syncAndroidWorkspace: (machineId) => invoke('sync_android_workspace', { machineId }),
         runAndroidDebugBuild: (
@@ -437,8 +447,20 @@ async function createTauriBackend(): Promise<Backend> {
             version = null,
             liveReloadUrl = null,
         ) => invoke('run_android_debug_build', { machineId, allowHttp, version, liveReloadUrl }),
-        runAndroidRelease: (machineId, envSetId, outputs = 'both', version = null) =>
-            invoke('run_android_signed_release', { machineId, envSetId, outputs, version }),
+        runAndroidRelease: (
+            machineId,
+            envSetId,
+            outputs = 'both',
+            version = null,
+            architectures = null,
+        ) =>
+            invoke('run_android_signed_release', {
+                machineId,
+                envSetId,
+                outputs,
+                version,
+                architectures,
+            }),
         revealAndroidRelease: (machineId) => invoke('reveal_android_release', { machineId }),
         revealAndroidDebugApk: (machineId) => invoke('reveal_android_debug_apk', { machineId }),
         listAndroidDevices: (machineId) => invoke('list_android_devices', { machineId }),
