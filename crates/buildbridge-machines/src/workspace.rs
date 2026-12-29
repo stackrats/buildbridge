@@ -11,7 +11,7 @@ pub struct GuestEnvFiles {
 }
 
 /// Said in the log of every sync that sends any of a project's `.env`.
-pub(crate) const PROJECT_ENV_NOTE: &str = "The app's name and its NATIVE_ and VITE_ settings go from .env, because they are built into the app. Nothing else in the file is sent.";
+pub(crate) const PROJECT_ENV_NOTE: &str = "The app's name, its languages, and its NATIVE_ and VITE_ settings go from .env, because they are built into the app. Nothing else in the file is sent.";
 
 /// Replaces the guest's copy of the project with a snapshot of the approved folder. A project
 /// whose own settings are built into the app sends those, already picked out of its `.env`, as

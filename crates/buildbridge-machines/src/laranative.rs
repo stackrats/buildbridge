@@ -9,9 +9,9 @@
 //! the point where it would start Tauri's build, and then runs that build itself, because the
 //! signing and the Xcode build are buildbridge's.
 //!
-//! The app compiles its public settings in: `APP_NAME`, `NATIVE_*`, and `VITE_*` through its
-//! frontend. They live in `.env`, which no snapshot carries, so exactly those lines are sent
-//! beside the source and nothing else in the file is.
+//! The app compiles its public settings in: `APP_NAME`, its languages, `NATIVE_*`, and `VITE_*`
+//! through its frontend. They live in `.env`, which no snapshot carries, so exactly those lines
+//! are sent beside the source and nothing else in the file is.
 
 use super::*;
 use crate::android::{HOME_CONTAINER_DIR, container_exec_command};
@@ -21,11 +21,11 @@ use crate::recipes::under;
 use ts_rs::TS;
 
 /// Installed on first use where a build runs. The app's own version is used when it is newer.
-const LARANATIVE_VERSION: &str = "0.3.0";
+const LARANATIVE_VERSION: &str = "0.4.0";
 const LARANATIVE_LINUX_X64_SHA256: &str =
-    "318901f2dd5dfcfd9d1866289ef7864eef221f1e5d61d10e3f1fa2fd9e9ceada";
+    "f4d9c9888246bb577cc4866aaec3285b645b3d8c51c1307e5d81595069021bf8";
 const LARANATIVE_DARWIN_X64_SHA256: &str =
-    "3c45f88c4058bada4ab4795640a57c8761fdb57ac3e5631f38485a8d4df87bc3";
+    "7513a8cd922b3b2f636d7d898ee12df93581dcadae5d01cc56c8d967fde52c22";
 const RUSTUP_VERSION: &str = "1.29.4";
 const RUSTUP_LINUX_X64_SHA256: &str =
     "dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13";
@@ -44,14 +44,16 @@ const GO_DARWIN_X64_SHA256: &str =
 const XCODEGEN_VERSION: &str = "2.49.1";
 const XCODEGEN_SHA256: &str = "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b";
 const NDK_VERSION: &str = "30.0.16248370";
-/// The one LaraNative asks for before it builds. It knows them by a whole number, so 37.0, which
-/// Gradle installs because Tauri's project compiles against it, does not count.
+/// For a builder with none yet: LaraNative asks for one before it builds. Gradle installs the one
+/// the project compiles against itself.
 const ANDROID_SDK_PLATFORM: &str = "platforms;android-36";
 
 /// Where an app that updates itself keeps which code each of its releases was built with.
 pub const UPDATES_FILE: &str = "native/updates.json";
 
 const NAME_KEY: &str = "APP_NAME";
+/// The language the app speaks, and the one for what that lacks.
+const LOCALE_KEYS: [&str; 2] = ["APP_LOCALE", "APP_FALLBACK_LOCALE"];
 const PHONE_PREFIX: &str = "NATIVE_";
 const VITE_PREFIX: &str = "VITE_";
 const ID_KEY: &str = "NATIVE_APP_ID";
@@ -345,13 +347,16 @@ fn expand_env(value: &str, lines: &[EnvLine], depth: usize) -> String {
 }
 
 /// The lines of the app's `.env` that are built into the app, for the workspace a build runs in:
-/// its name, its `NATIVE_*` settings, and its `VITE_*` values with what they refer to filled in.
-/// `None` when it has none. Everything else in the file stays on this host.
+/// its name, its languages, its `NATIVE_*` settings, and its `VITE_*` values with what they refer
+/// to filled in. `None` when it has none. Everything else in the file stays on this host.
 fn phone_env(env: &str) -> Option<String> {
     let lines = env_lines(env);
     let mut out = String::new();
     for line in &lines {
-        if line.key == NAME_KEY || line.key.starts_with(PHONE_PREFIX) {
+        if line.key == NAME_KEY
+            || LOCALE_KEYS.contains(&line.key.as_str())
+            || line.key.starts_with(PHONE_PREFIX)
+        {
             out.push_str(env[line.start..line.end].trim());
         } else if line.key.starts_with(VITE_PREFIX) {
             let value = expand_env(&line.value, &lines, 0).replace('$', "\\$");
@@ -605,16 +610,11 @@ pub fn record_laranative_release(
         Ok(build) => build.to_string(),
         Err(_) => derived_code(&version.version)?.to_string(),
     };
-    let mut updated: serde_json::Value = serde_json::from_str(host).ok()?;
+    let recorded: serde_json::Value = serde_json::from_str(host).ok()?;
+    let mut updated = recorded.clone();
     let built_config: serde_json::Value = serde_json::from_str(built).ok()?;
     let release = built_config.get("builds")?.get(build)?;
-    let code = release.get(platform)?;
-    if updated
-        .pointer(&format!("/builds/{build}/{platform}"))
-        .is_some_and(|recorded| recorded == code)
-    {
-        return None;
-    }
+    release.get(platform)?;
     let builds = updated
         .as_object_mut()?
         .entry("builds")
@@ -622,6 +622,8 @@ pub fn record_laranative_release(
         .as_object_mut()?;
     match builds.get_mut(build).and_then(|kept| kept.as_object_mut()) {
         Some(kept) => {
+            // What LaraNative leaves out is off, so only the other platform's code is kept.
+            kept.retain(|key, _| key != platform && matches!(key.as_str(), "android" | "ios"));
             for (key, value) in release.as_object()? {
                 if key == platform || !matches!(key.as_str(), "android" | "ios") {
                     kept.insert(key.clone(), value.clone());
@@ -631,6 +633,9 @@ pub fn record_laranative_release(
         None => {
             builds.insert(build.to_string(), release.clone());
         }
+    }
+    if updated == recorded {
+        return None;
     }
     let mut text = Vec::new();
     let formatter = serde_json::ser::PrettyFormatter::with_indent(b"    ");
@@ -648,12 +653,13 @@ struct AsLaraNativeWrites<'a>(&'a serde_json::Value);
 
 impl Serialize for AsLaraNativeWrites<'_> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        const ORDER: [&str; 7] = [
+        const ORDER: [&str; 8] = [
             "url",
             "key",
             "builds",
             "version",
             "native_only",
+            "translations",
             "android",
             "ios",
         ];
@@ -780,8 +786,8 @@ fi
     /usr/bin/apt-get update -qq
     /usr/bin/apt-get install -qq -y --no-install-recommends gcc libc6-dev git unzip pkg-config > /dev/null
 fi
-# LaraNative looks for one before it builds, and does not count one numbered such as 37.0.
-if /bin/test -z "$(/usr/bin/find "$ANDROID_HOME/platforms" -maxdepth 2 -path '*/android-[0-9][0-9]/android.jar' 2>/dev/null)"; then
+# LaraNative looks for one before it builds.
+if /bin/test -z "$(/usr/bin/find "$ANDROID_HOME/platforms" -maxdepth 2 -path '*/android-[0-9]*/android.jar' 2>/dev/null)"; then
     "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" "{ANDROID_SDK_PLATFORM}" > /dev/null
 fi
 if /bin/test -z "${{NDK_HOME:-}}"; then
@@ -1196,6 +1202,9 @@ mod tests {
 
     const ENV: &str = r#"APP_NAME="Trail Builds"
 APP_KEY=base64:server-secret
+APP_LOCALE=es
+APP_FALLBACK_LOCALE=en
+APP_FAKER_LOCALE=es_ES
 DB_PASSWORD='hunter
 APP_NAME=not-this-one'
 NATIVE_APP_ID=com.example.trail
@@ -1267,6 +1276,8 @@ MAIL_FROM_NAME="${APP_NAME}"
             sent,
             r#"# Written by buildbridge: the project's settings that are built into the app.
 APP_NAME="Trail Builds"
+APP_LOCALE=es
+APP_FALLBACK_LOCALE=en
 NATIVE_APP_ID=com.example.trail
 export NATIVE_SERVER_URL=https://trail.example.com # the phone's server
 VITE_REVERB_APP_KEY="public-key"
@@ -1391,10 +1402,18 @@ VITE_PRICE="it is \$5"
             record_laranative_release(&updated.to_string(), built, &release, true),
             None
         );
+        // What this build has turned off is off for the release, which both platforms share.
+        let host = r#"{"builds":{"1002003":{"version":"1.2.3","translations":true,"android":"bbb","ios":"aaa"}}}"#;
+        let updated = record_laranative_release(host, built, &release, true).unwrap();
+        let updated: serde_json::Value = serde_json::from_str(&updated).unwrap();
+        assert_eq!(
+            updated["builds"]["1002003"],
+            serde_json::json!({"version": "1.2.3", "android": "bbb", "ios": "aaa"})
+        );
         // It adds its own lines to the file LaraNative wrote, and changes no others.
         let before = "{\n    \"url\": \"https://example.com\",\n    \"key\": \"public\",\n    \"builds\": {\n        \"9\": {\n            \"version\": \"0.9.0\",\n            \"ios\": \"aaa\"\n        }";
         let after = "\n    }\n}\n";
-        let later = r#"{"url":"https://example.com","key":"public","builds":{"8":{"version":"0.8.0","android":"debug"},"10":{"version":"1.0.0","native_only":true,"android":"bbb"}}}"#;
+        let later = r#"{"url":"https://example.com","key":"public","builds":{"8":{"version":"0.8.0","android":"debug"},"10":{"version":"1.0.0","native_only":true,"translations":true,"android":"bbb"}}}"#;
         assert_eq!(
             record_laranative_release(
                 &format!("{before}{after}"),
@@ -1404,10 +1423,11 @@ VITE_PRICE="it is \$5"
             )
             .unwrap(),
             format!(
-                "{before},\n        \"10\": {{\n            \"version\": \"1.0.0\",\n            \"native_only\": true,\n            \"android\": \"bbb\"\n        }}{after}"
+                "{before},\n        \"10\": {{\n            \"version\": \"1.0.0\",\n            \"native_only\": true,\n            \"translations\": true,\n            \"android\": \"bbb\"\n        }}{after}"
             )
         );
         // An iOS build numbered by its version is recorded under the version's own number.
+        let host = r#"{"key":"public","builds":{}}"#;
         assert!(
             record_laranative_release(host, built, &version("1.2.3", "1.2.3"), false).is_some()
         );
