@@ -1460,10 +1460,10 @@ The following decisions should be treated as settled until this document is deli
     after the shell's package, so they are predicted. Four things follow from the app being
     compiled from its settings and from Rust:
 
-    - **Settings.** `.env` never travels, but `APP_NAME`, `NATIVE_*` and `VITE_*` are built into
-      the app. Those lines are picked out on the host, with what a `VITE_` value refers to filled
-      in, and sent as the workspace's only `.env`; the log of every sync says so. A build from a
-      Git revision gets them from the approved folder.
+    - **Settings.** `.env` never travels, but `APP_NAME`, `APP_LOCALE`, `APP_FALLBACK_LOCALE`,
+      `NATIVE_*` and `VITE_*` are built into the app. Those lines are picked out on the host, with
+      what a `VITE_` value refers to filled in, and sent as the workspace's only `.env`; the log of
+      every sync says so. A build from a Git revision gets them from the approved folder.
     - **Version.** One version covers both stores. It is read and written in `.env` when
       `NATIVE_APP_VERSION` is there and in `tauri.conf.json` otherwise, and the build number
       follows the version unless the app sets `NATIVE_APP_VERSION_CODE`.
@@ -1486,8 +1486,8 @@ The following decisions should be treated as settled until this document is deli
     it yet. A signing kit can hold profiles for several apps, and provisioning takes the ones for
     the approved workspace.
 
-    Five things only real builds showed. LaraNative wants an Android platform with a whole number
-    installed before it starts, so one is, though Gradle brings 37.0 itself. Tauri compiles for
+    Five things only real builds showed. LaraNative wants an Android platform installed before
+    it starts, so one is, though Gradle brings the project's own. Tauri compiles for
     the Simulator for the Mac's own processor alone, so Xcode is told not to look for the other.
     Beside a build it does not run itself, Tauri writes the app's version but not its build
     number, which would stay at the one the project was generated with, so buildbridge writes it.
@@ -1502,6 +1502,11 @@ The following decisions should be treated as settled until this document is deli
     build. Opened from those builds: the native screens, from a debug and a signed one, and the
     signed Vue app on an Android emulator, and the Vue app in the Simulator. A signed iOS
     archive, a phone, and the owner's own Mac are not covered by this.
+
+    For LaraNative 0.4 (2026-12-29), a new Vue app in Spanish was built through
+    `crates/buildbridge-engine/tests/android_release.rs`, debug and signed, and its bundle had the
+    app's language and translations and none of its keys. With 6 GiB the container ran out of
+    memory while Gradle and Rust compiled together, so the test now has a machine's default, 8.
 
     **What was built (2026-09-08).** Each fixture was approved, synchronized and built for
     Android through the command line, in a throwaway toolchain container of its own, and every

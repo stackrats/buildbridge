@@ -69,8 +69,6 @@ async fn release_a_real_project() -> Result<(), String> {
     });
     let profile = MachineConfig {
         name: "Android release test".to_string(),
-        memory_gib: 6,
-        cpu_cores: 4,
         provider: MachineProvider::AndroidToolchain,
         ..MachineConfig::default()
     };
