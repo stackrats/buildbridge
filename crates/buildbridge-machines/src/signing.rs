@@ -544,10 +544,7 @@ pub fn clear_signing(
         shell_single_quote(&keychain_path),
     );
     for uuid in profile_uuids {
-        for directory in [
-            format!("{guest_home}/Library/MobileDevice/Provisioning Profiles"),
-            format!("{guest_home}/Library/Developer/Xcode/UserData/Provisioning Profiles"),
-        ] {
+        for directory in guest_profile_directories(&guest_home) {
             command.push_str(&format!(
                 "; /bin/rm -f {}",
                 shell_single_quote(&format!("{directory}/{uuid}.mobileprovision"))
@@ -564,6 +561,54 @@ pub fn clear_signing(
     )?;
 
     Ok(())
+}
+
+/// Removes the signing a clone's disk came with: a template is its source machine's disk, and so
+/// has that machine's signing keychain and profiles if it was provisioned. The clone can't use
+/// them, since its own signing is provisioned from credentials kept on this host, and they may be
+/// another team's.
+pub fn clear_inherited_signing(
+    ssh_port: u16,
+    username: &str,
+    identity_path: &Path,
+    known_hosts_path: &Path,
+) -> Result<(), ProviderError> {
+    validate_guest_operation(ssh_port, username, identity_path, known_hosts_path)?;
+
+    run_guest_command(
+        ssh_port,
+        username,
+        identity_path,
+        known_hosts_path,
+        &inherited_signing_script(&format!("/Users/{username}")),
+    )
+    .map(|_| ())
+}
+
+/// Every profile, not a recorded few: which ones the source machine had isn't known here. `find`
+/// matches them, as the guest's zsh fails on a pattern that matches nothing.
+pub(crate) fn inherited_signing_script(guest_home: &str) -> String {
+    let keychain = shell_single_quote(&format!(
+        "{guest_home}/Library/Keychains/{SIGNING_KEYCHAIN_NAME}"
+    ));
+    let mut script = format!(
+        "set -e; /usr/bin/security delete-keychain {keychain} >/dev/null 2>&1 || /bin/rm -f {keychain}"
+    );
+    for directory in guest_profile_directories(guest_home) {
+        let directory = shell_single_quote(&directory);
+        script.push_str(&format!(
+            "; if /bin/test -d {directory}; then /usr/bin/find {directory} -name '*.mobileprovision' -type f -delete; fi"
+        ));
+    }
+    script
+}
+
+/// Where Xcode looks for profiles: before version 16, and since.
+fn guest_profile_directories(guest_home: &str) -> [String; 2] {
+    [
+        format!("{guest_home}/Library/MobileDevice/Provisioning Profiles"),
+        format!("{guest_home}/Library/Developer/Xcode/UserData/Provisioning Profiles"),
+    ]
 }
 
 pub(crate) fn validate_signing_target(
@@ -1109,5 +1154,48 @@ pub(crate) fn parse_certificate_metadata(
         _ => Err(ProviderError::GuestBridge(
             "macOS returned invalid signing certificate metadata".to_string(),
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_clones_inherited_signing_goes_and_the_rest_of_its_home_stays() {
+        let home = std::env::temp_dir().join(format!(
+            "buildbridge inherited signing {}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&home);
+        let keychains = home.join("Library/Keychains");
+        let [older, newer] = guest_profile_directories(home.to_str().unwrap()).map(PathBuf::from);
+        // Xcode makes the newer directory only once it needs it.
+        for directory in [&keychains, &older] {
+            fs::create_dir_all(directory).unwrap();
+        }
+        let gone = [
+            keychains.join(SIGNING_KEYCHAIN_NAME),
+            older.join("1bc9eacc-37b8-4f90-8047-3c81548f2d8e.mobileprovision"),
+            older.join("another team's.mobileprovision"),
+        ];
+        let kept = [keychains.join("login.keychain-db"), older.join("notes.txt")];
+        for file in gone.iter().chain(&kept) {
+            fs::write(file, "x").unwrap();
+        }
+
+        // Twice: adopting a clone can be run again.
+        for _ in 0..2 {
+            let status = Command::new("/bin/sh")
+                .arg("-c")
+                .arg(inherited_signing_script(home.to_str().unwrap()))
+                .status()
+                .unwrap();
+            assert!(status.success());
+            assert!(gone.iter().all(|file| !file.exists()));
+            assert!(kept.iter().all(|file| file.is_file()));
+            assert!(!newer.exists());
+        }
+        fs::remove_dir_all(&home).unwrap();
     }
 }

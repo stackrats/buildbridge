@@ -208,7 +208,9 @@ function detailsFor(template: MachineTemplateSummary) {
                 until it writes and the template can only be deleted once every clone is gone. A
                 clone boots with the template's SSH identity, which buildbridge pins for it, and is
                 given its own access key through the template's, which is then retired from the
-                clone. Templates stay on this host: nothing of Apple's is redistributed.
+                clone. Any signing the source machine had is removed from the clone too: attach
+                credentials to it to sign with them. Templates stay on this host: nothing of Apple's
+                is redistributed.
             </p>
         </details>
 
