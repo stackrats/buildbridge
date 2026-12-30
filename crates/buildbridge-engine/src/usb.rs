@@ -218,6 +218,8 @@ pub async fn attach_usb_device(
         if runtime.state != ContainerState::Running {
             return Err("Start the machine before attaching a phone.".to_string());
         }
+        // Read before the handover: a phone can re-enumerate while it is under way.
+        let device_number = host_device_number(input.bus, &input.port);
         let device = buildbridge_machines::host_usb_status(None)
             .devices
             .into_iter()
@@ -233,12 +235,13 @@ pub async fn attach_usb_device(
             guest_reset,
             buildbridge_machines::UsbAttachRoute::for_provider(provider),
         )
+        .map(|attached| (attached, device_number))
         .map_err(|error| error.to_string())
     })
     .await
     .map_err(|error| error.to_string());
     drop(guard);
-    let attached = finish_operation(&cancel_probe, joined)?;
+    let (attached, device_number) = finish_operation(&cancel_probe, joined)?;
     match attached.issue {
         Some(issue) if !attached.enumerated => {
             if let Ok(mut issues) = app.state().usb_attach_issues.lock() {
@@ -258,6 +261,7 @@ pub async fn attach_usb_device(
                 provider: profile.provider,
                 bus: attached.bus,
                 port: attached.port.clone(),
+                device_number,
                 guest_reset,
             },
         )
@@ -274,7 +278,69 @@ pub(crate) struct PhoneHandover {
     pub(crate) provider: MachineProvider,
     pub(crate) bus: u8,
     pub(crate) port: String,
+    /// The phone's device number when it was handed over, so one that changed since is seen.
+    pub(crate) device_number: Option<u32>,
     pub(crate) guest_reset: bool,
+}
+
+/// How often a run looks whether its phone re-enumerated.
+const FOLLOW_INTERVAL: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Everything needed to keep one phone with the guest for as long as a run lasts.
+pub(crate) struct PhoneFollower {
+    pub(crate) endpoint: buildbridge_machines::QmpEndpoint,
+    pub(crate) container_name: String,
+    pub(crate) udid: String,
+    pub(crate) guest_reset: bool,
+    pub(crate) route: buildbridge_machines::UsbAttachRoute,
+    pub(crate) scope: Arc<buildbridge_machines::OperationScope>,
+}
+
+impl PhoneFollower {
+    /// Does the work, and hands the phone over again each time it re-enumerates meanwhile,
+    /// which an iPhone does at any point macOS changes how it talks to it. Docker-OSX's QEMU
+    /// follows its port by itself.
+    pub(crate) fn during<T>(self, work: impl FnOnce() -> T) -> T {
+        if self.route != buildbridge_machines::UsbAttachRoute::DeviceNode {
+            return work();
+        }
+        std::thread::scope(|threads| {
+            // Dropped when the work returns or panics, which ends the follower either way.
+            let (_working, finished) = std::sync::mpsc::channel::<()>();
+            threads.spawn(move || {
+                let _operation = buildbridge_machines::enter_operation(Arc::clone(&self.scope));
+                let mut settled = None;
+                while finished.recv_timeout(FOLLOW_INTERVAL)
+                    == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                {
+                    let node =
+                        buildbridge_machines::host_phone(&self.udid).map(|phone| phone.device_node);
+                    if node.is_none() || node == settled {
+                        continue;
+                    }
+                    let handed_over = match buildbridge_machines::phone_to_hand_over_again(
+                        &self.endpoint,
+                        &self.udid,
+                    ) {
+                        Some(phone) => buildbridge_machines::attach_usb_device(
+                            &self.endpoint,
+                            &self.container_name,
+                            &phone,
+                            self.guest_reset,
+                            self.route,
+                        )
+                        .is_ok(),
+                        None => true,
+                    };
+                    if handed_over {
+                        settled = node;
+                    }
+                }
+            });
+
+            work()
+        })
+    }
 }
 
 /// The host kernel's device number for the phone on this port; it changes each time the phone
@@ -327,7 +393,7 @@ pub(crate) async fn settle_attached_phone(
             "macOS is enumerating the phone; this can take a minute and a half",
         );
         let mut devices = Vec::new();
-        let mut device_number = host_device_number(handover.bus, &handover.port);
+        let mut device_number = handover.device_number;
         while started.elapsed() < std::time::Duration::from_secs(90) {
             devices = buildbridge_machines::list_guest_devices(
                 ssh_port,

@@ -616,6 +616,42 @@ pub async fn run_apple_device_build(
         resolve_apple_project_version(&workspace.local_path, &workspace.layout, input.version)?;
     let current = build_machine_view(app, &paths).await?;
     ensure_apple_project_guest_ready(&current)?;
+    let route = buildbridge_machines::UsbAttachRoute::for_provider(profile.provider);
+    let endpoint = paths.qmp_endpoint(profile.provider);
+    let guest_reset = buildbridge_machines::guest_reset_for_macos(
+        current.guest.diagnostics.macos_version.as_deref(),
+    );
+    // A phone that re-enumerated since it was attached is brought back before anything else.
+    let stale = {
+        let (endpoint, udid) = (endpoint.clone(), udid.clone());
+        tokio::task::spawn_blocking(move || {
+            buildbridge_machines::phone_to_hand_over_again(&endpoint, &udid)
+        })
+        .await
+        .map_err(|error| error.to_string())?
+    };
+    let current = match stale.filter(|_| route == buildbridge_machines::UsbAttachRoute::DeviceNode)
+    {
+        Some(phone) => {
+            settle_attached_phone(
+                app,
+                &machine_id,
+                &paths,
+                profile.ssh_port,
+                &access.username,
+                PhoneHandover {
+                    provider: profile.provider,
+                    bus: phone.bus,
+                    port: phone.port,
+                    device_number: None,
+                    guest_reset,
+                },
+            )
+            .await?;
+            build_machine_view(app, &paths).await?
+        }
+        None => current,
+    };
     let signing = current
         .signing
         .clone()
@@ -686,6 +722,14 @@ pub async fn run_apple_device_build(
     let event_machine_id = machine_id.clone();
     let scope = guard.scope();
     let cancel_probe = Arc::clone(&scope);
+    let follower = PhoneFollower {
+        endpoint,
+        container_name: paths.container_name.clone(),
+        udid,
+        guest_reset,
+        route,
+        scope: Arc::clone(&scope),
+    };
     let joined = tokio::task::spawn_blocking(move || {
         let _operation = buildbridge_machines::enter_operation(scope);
         let device_signing = buildbridge_machines::DeviceSigning {
@@ -695,28 +739,31 @@ pub async fn run_apple_device_build(
             bundle_identifier: &device_bundle_identifier,
             profile: &device_profile,
         };
-        buildbridge_machines::run_apple_device_build(
-            profile.ssh_port,
-            &access.username,
-            &identity_path,
-            &known_hosts_path,
-            &device_signing,
-            &layout,
-            &device,
-            &keychain_password,
-            chosen_env.as_ref().map(|(_, files)| files),
-            requested_version.as_ref(),
-            live_reload_url.as_deref(),
-            |progress: AppleDeviceRunProgress| {
-                emit_machine_progress(
-                    &event_app,
-                    DEVICE_RUN_PROGRESS_EVENT,
-                    &event_machine_id,
-                    progress,
-                );
-            },
-        )
-        .map_err(|error| error.to_string())
+        follower
+            .during(|| {
+                buildbridge_machines::run_apple_device_build(
+                    profile.ssh_port,
+                    &access.username,
+                    &identity_path,
+                    &known_hosts_path,
+                    &device_signing,
+                    &layout,
+                    &device,
+                    &keychain_password,
+                    chosen_env.as_ref().map(|(_, files)| files),
+                    requested_version.as_ref(),
+                    live_reload_url.as_deref(),
+                    |progress: AppleDeviceRunProgress| {
+                        emit_machine_progress(
+                            &event_app,
+                            DEVICE_RUN_PROGRESS_EVENT,
+                            &event_machine_id,
+                            progress,
+                        );
+                    },
+                )
+            })
+            .map_err(|error| error.to_string())
     })
     .await
     .map_err(|error| error.to_string());
