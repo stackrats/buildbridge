@@ -462,6 +462,56 @@ pub fn remove_iphone_udev_rule() -> Result<HostUsbStatus, ProviderError> {
     Ok(host_usb_status(None))
 }
 
+/// Where a phone is on this host now, by its UDID, which the kernel reports without its hyphen.
+/// Reads sysfs alone, so it is cheap enough to ask every few seconds.
+pub fn host_phone(udid: &str) -> Option<HostUsbDevice> {
+    fs::read_dir(SYSFS_USB_DEVICES)
+        .ok()?
+        .flatten()
+        .find_map(|entry| {
+            let directory = entry.path();
+            let device = parse_sysfs_device(&entry.file_name().to_string_lossy(), &|attribute| {
+                fs::read_to_string(directory.join(attribute))
+                    .ok()
+                    .map(|value| value.trim().to_string())
+            })?;
+
+            (is_apple_mobile_product(&device.vendor_id, &device.product_id)
+                && serial_is_udid(device.serial.as_deref(), udid))
+            .then_some(device)
+        })
+}
+
+fn serial_is_udid(serial: Option<&str>, udid: &str) -> bool {
+    let plain = |value: &str| value.trim().replace('-', "").to_ascii_uppercase();
+
+    serial.is_some_and(|serial| !plain(serial).is_empty() && plain(serial) == plain(udid))
+}
+
+/// The phone, when it has to be handed over again: QEMU holds a phone by a node this host no
+/// longer has, because the phone re-enumerated. `None` while its node is right, while QEMU
+/// holds no phone (never attached, or detached by hand), and while it holds another one.
+pub fn phone_to_hand_over_again(qmp_endpoint: &QmpEndpoint, udid: &str) -> Option<HostUsbDevice> {
+    let device = host_phone(udid)?;
+    let mut client = QmpClient::connect(qmp_endpoint).ok()?;
+    let held = client
+        .peripheral_ids()
+        .ok()?
+        .iter()
+        .any(|id| id == IPHONE_QMP_DEVICE_ID);
+    if !held {
+        return None;
+    }
+    let node = client
+        .device_property(IPHONE_QMP_DEVICE_ID, "hostdevice")
+        .ok()
+        .flatten()
+        .and_then(|value| value.as_str().map(str::to_string))
+        .filter(|node| !node.is_empty())?;
+
+    (!Path::new(&node).exists()).then_some(device)
+}
+
 /// How QEMU is told which phone to take. Docker-OSX's QEMU learns of USB hot-plug through
 /// libusb and is given the port, so a replug on it re-attaches by itself; dockur/macos's QEMU
 /// runs where libusb receives no hot-plug events, so it is given the device node, which QEMU
@@ -827,6 +877,16 @@ mod tests {
             ("devpath", "2..3"),
         ]);
         assert!(parse_sysfs_device("3-2..3", &bad_port).is_none());
+    }
+
+    #[test]
+    fn a_phone_is_known_by_its_udid_with_or_without_the_hyphen() {
+        let serial = Some("00008030000A1B2C3D4E5F6A");
+        assert!(serial_is_udid(serial, "00008030-000A1B2C3D4E5F6A"));
+        assert!(serial_is_udid(serial, "00008030000a1b2c3d4e5f6a"));
+        assert!(!serial_is_udid(serial, "00008030-000A1B2C3D4E5F6B"));
+        assert!(!serial_is_udid(Some(""), ""));
+        assert!(!serial_is_udid(None, "00008030-000A1B2C3D4E5F6A"));
     }
 
     #[test]

@@ -111,9 +111,9 @@ use ts_rs::TS;
 pub use usb::{
     AttachedUsbDevice, ContainerUsbOptions, HostUsbDevice, HostUsbStatus, MachineUsbStatus,
     USB_UDEV_RULE, USB_UDEV_RULE_PATH, UdevRuleState, UsbAttachRoute, UsbHolder, attach_usb_device,
-    attached_usb_device, detach_usb_device, host_usb_status, install_iphone_udev_rule,
-    is_apple_mobile_product, machine_usb_status, remove_iphone_udev_rule, resolve_usb_options,
-    valid_usb_port_path,
+    attached_usb_device, detach_usb_device, host_phone, host_usb_status, install_iphone_udev_rule,
+    is_apple_mobile_product, machine_usb_status, phone_to_hand_over_again, remove_iphone_udev_rule,
+    resolve_usb_options, valid_usb_port_path,
 };
 
 /// Identifier of the builder that existed before buildbridge kept a machine registry.

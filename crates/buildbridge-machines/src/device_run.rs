@@ -1275,6 +1275,8 @@ exit "$job_result"
     )
 }
 
+/// The app is only installed once the phone answers: it can still be coming back from
+/// re-enumerating during the build. A phone that never does is left for the install to report.
 pub(crate) fn device_run_job_body(
     developer_dir: &str,
     device_identifier: &str,
@@ -1285,6 +1287,10 @@ pub(crate) fn device_run_job_body(
         "export DEVELOPER_DIR={developer_dir}\n\
 phase() {{ /usr/bin/printf '__BUILDBRIDGE_PHASE__:%s\\n' \"$1\"; }}\n\
 phase installing\n\
+tries=0\n\
+until /usr/bin/xcrun devicectl device info details --device {device} --timeout 10 >/dev/null 2>&1; do\n\
+tries=$((tries + 1)); if /bin/test \"$tries\" -ge 8; then break; fi; /bin/sleep 5\n\
+done\n\
 /usr/bin/xcrun devicectl device install app --device {device} {app}\n\
 phase launching\n\
 /usr/bin/xcrun devicectl device process launch --console --terminate-existing --device {device} {bundle}\n",
@@ -1293,6 +1299,33 @@ phase launching\n\
         app = shell_single_quote(app_path),
         bundle = shell_single_quote(bundle_identifier),
     )
+}
+
+/// Why the app was installed but never opened, from what `devicectl` printed. A locked phone is
+/// the usual reason, and `devicectl` says so in the middle of a dozen lines.
+fn launch_refusal(console: &[String]) -> Option<String> {
+    let start = console
+        .iter()
+        .position(|line| line.starts_with("ERROR: The application failed to launch"))?;
+    if console[start..]
+        .iter()
+        .any(|line| line == "BSErrorCodeDescription = Locked")
+    {
+        return Some(
+            "the app is installed, but the phone was locked, so it could not be opened. Unlock the phone, then open the app there or run it again."
+                .to_string(),
+        );
+    }
+
+    Some(format!(
+        "the app is installed, but it could not be opened\n{}",
+        console[start..]
+            .iter()
+            .take(12)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n")
+    ))
 }
 
 /// What a reattaching client is handed about the run it did not start.
@@ -2194,6 +2227,11 @@ where
             )
         }));
     }
+    if exit_code != Some(0)
+        && let Some(reason) = launch_refusal(&console_tail)
+    {
+        return Err(ProviderError::GuestBridge(reason));
+    }
     let console_end = match exit_code {
         None => ConsoleEnd::Stopped,
         Some(255) => ConsoleEnd::Disconnected,
@@ -2341,6 +2379,31 @@ mod run_tests {
     }
 
     #[test]
+    fn an_app_that_never_opened_is_a_failure_and_a_locked_phone_is_named() {
+        let lines = |text: &str| text.lines().map(str::to_string).collect::<Vec<_>>();
+        let locked = lines(
+            "10:13:10  Acquired usage assertion.\nERROR: The application failed to launch. (com.apple.dt.CoreDeviceError error 10002 (0x2712))\nBSErrorCodeDescription = RequestDenied\nBSErrorCodeDescription = Locked",
+        );
+        assert!(
+            launch_refusal(&locked)
+                .expect("locked")
+                .contains("the phone was locked")
+        );
+        let other = lines(
+            "ERROR: The application failed to launch. (com.apple.dt.CoreDeviceError error 10002 (0x2712))\nBSErrorCodeDescription = Security",
+        );
+        assert!(
+            launch_refusal(&other)
+                .expect("refused")
+                .contains("BSErrorCodeDescription = Security")
+        );
+        assert_eq!(
+            launch_refusal(&lines("the app's own words\nERROR: a request failed")),
+            None
+        );
+    }
+
+    #[test]
     fn the_device_run_job_script_reattaches_and_quotes_every_guest_value() {
         let body = device_run_job_body(
             "/Users/b/Applications/Xcode.app/Contents/Developer",
@@ -2352,6 +2415,10 @@ mod run_tests {
             "devicectl device install app --device 'E3F1A2B4-5C6D-4E7F-8A9B-0C1D2E3F4A5B'"
         ));
         assert!(body.contains("process launch --console --terminate-existing --device"));
+        assert!(
+            body.find("device info details").expect("the wait")
+                < body.find("device install app").expect("the install")
+        );
         assert!(body.contains("'com.example.app'"));
 
         let meta = DeviceRunMeta {
