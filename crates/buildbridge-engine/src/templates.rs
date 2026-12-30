@@ -432,9 +432,10 @@ pub async fn delete_machine_template(
     summarize_templates(app)
 }
 
-/// Makes a fresh clone reachable: pins the host key the template recorded, installs the
-/// clone's own access key through the template's and retires the template's, and records the
-/// guest username. Safe to run again; every step checks before it acts.
+/// Makes a fresh clone reachable: pins the host key the template recorded, removes the signing
+/// the source machine left on the disk, installs the clone's own access key through the
+/// template's and retires the template's, and records the guest username. Safe to run again;
+/// every step checks before it acts.
 pub async fn adopt_template_guest(app: &Engine, machine_id: String) -> Result<MachineView, String> {
     let paths = MachinePaths::resolve(app, &machine_id)?;
     let machine = machines::load_registry(app)?.find(&machine_id)?.clone();
@@ -451,6 +452,8 @@ pub async fn adopt_template_guest(app: &Engine, machine_id: String) -> Result<Ma
     let machine_identity = paths.guest_identity();
     let template_identity = template_paths.guest_identity();
     let template_public_key_path = template_paths.guest_public_key();
+    // Only the signing that came with the disk goes, never what this machine was given since.
+    let signed = load_signing_provisioning(&paths)?.is_some();
     let ssh_port = machine.config.ssh_port;
     let scope = guard.scope();
     let cancel_probe = Arc::clone(&scope);
@@ -484,6 +487,16 @@ pub async fn adopt_template_guest(app: &Engine, machine_id: String) -> Result<Ma
                 )?;
             }
             Err(error) => return Err(format!("Could not read the pinned identity: {error}")),
+        }
+        // While the template's key still signs in, so adopting can be tried again if this fails.
+        if !signed {
+            buildbridge_machines::clear_inherited_signing(
+                ssh_port,
+                &template.guest_username,
+                &template_identity,
+                &known_hosts_path,
+            )
+            .map_err(|error| error.to_string())?;
         }
         let public_key = ensure_mac_guest_keypair(&machine_identity)?;
         let template_public_key = read_mac_guest_public_key(&template_public_key_path)?;

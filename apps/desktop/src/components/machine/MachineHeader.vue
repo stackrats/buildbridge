@@ -356,7 +356,8 @@ const menuItemClass =
                 macOS is asked to shut down, the disk is compressed into a template on this host (a
                 few gigabytes per ten on the disk, taking some minutes), and the machine stays
                 stopped afterwards. New machines cloned from it start with macOS, Xcode and their
-                access in place, and begin at the first project step.
+                access in place, and begin at the first project step. This machine's signing stays
+                with it: attach the same credentials to a new machine to sign there too.
             </p>
             <p>
                 The template carries this machine's access key and pinned identity so a clone needs

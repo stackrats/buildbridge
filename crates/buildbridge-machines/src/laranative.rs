@@ -21,11 +21,11 @@ use crate::recipes::under;
 use ts_rs::TS;
 
 /// Installed on first use where a build runs. The app's own version is used when it is newer.
-const LARANATIVE_VERSION: &str = "0.4.0";
+const LARANATIVE_VERSION: &str = "0.4.1";
 const LARANATIVE_LINUX_X64_SHA256: &str =
-    "f4d9c9888246bb577cc4866aaec3285b645b3d8c51c1307e5d81595069021bf8";
+    "9782c76a56ffd1d6fbcf877dd1cb926398fc5457a6831091c2c6dad067eadf92";
 const LARANATIVE_DARWIN_X64_SHA256: &str =
-    "7513a8cd922b3b2f636d7d898ee12df93581dcadae5d01cc56c8d967fde52c22";
+    "062eeddf21e4f4f7bbc8db184fc5ca0ae3e6bfeda7d0c363adc985402fac8198";
 const RUSTUP_VERSION: &str = "1.29.4";
 const RUSTUP_LINUX_X64_SHA256: &str =
     "dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13";

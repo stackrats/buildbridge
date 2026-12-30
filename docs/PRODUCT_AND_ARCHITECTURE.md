@@ -331,7 +331,7 @@ A reusable setup is still practical as an opt-in, local workflow:
 3. The guest is shut down cleanly and its host-managed disk is captured as a local template.
 4. A new builder uses a copy-on-write disk derived from that local template.
 5. buildbridge assigns each builder a unique serial, UUID, MAC address, SSH host identity, and access key before it is allowed to sign or build.
-6. Signing certificates, provisioning profiles, keychain credentials, and App Store Connect keys are provisioned after guest authentication; they are not copied into the base template by default.
+6. Signing certificates, provisioning profiles, keychain credentials, and App Store Connect keys are provisioned after guest authentication. A template is its source machine's disk, so one saved from a machine that signs has that machine's locked signing keychain and its profiles in it; adopting a clone removes them from the clone before its own key is installed.
 
 This makes disk erase and OS installation a once-per-template operation while preserving per-machine isolation. buildbridge may automate Xcode import, first-launch tasks, and its own guest agent, but it must not attempt to inject an Apple account password into an offline disk. Apple Account login remains an optional interactive capability on supported native Apple executors; the Docker-OSX workflow must not depend on it.
 
@@ -876,7 +876,7 @@ Status: in progress; the local unsigned smoke-build, real signing provisioning, 
 - Execute typed `xcodebuild archive` and `-exportArchive` operations. **Implemented and accepted locally with Xcode 26.6 on 2026-09-02.**
 - Stream logs in real time. **Implemented for local smoke and signed archive operations.**
 - Run a Debug build on a plugged-in iPhone with its console streamed. **Implemented and accepted live on 2026-09-04.**
-- Save a prepared machine as a template and clone new machines from it in seconds. **Implemented 2026-09-04; live save and clone pending.**
+- Save a prepared machine as a template and clone new machines from it in seconds. **Implemented 2026-09-04; saved and cloned live on dockur/macos on 2026-12-29.**
 - Upload an artifact manifest and downloadable output.
 - Implement cancellation, lease renewal, and restart recovery.
 
@@ -932,7 +932,7 @@ The following decisions should be treated as settled until this document is deli
 15. Destructive machine, trust, pairing, and secret operations are explicit and confirmation-protected.
 16. buildbridge distributes installation automation, not a preinstalled macOS disk image.
 17. Reusable macOS templates are created and retained locally, with unique identity and access material per derived builder.
-18. Signing secrets and Apple account credentials are excluded from base templates by default.
+18. A machine never starts with another's signing. A clone loses what its template's disk carried as it is adopted, and signs only with credentials attached to it and provisioned from this host; the same saved credentials can be attached to any number of machines. (Until 2026-12-30 this record said templates held no signing, and nothing made it so.)
 19. The first real fixture is an Ionic/Vue/Capacitor application with CocoaPods and an Xcode workspace; it proves the executor before signing is added.
 20. Local source sync is an explicit UI action, uses a bounded filtered archive, and travels only over the authenticated pinned guest bridge.
 21. The initial real build is deliberately unsigned. It compiles against the device SDK by default, which ships inside Xcode, and against the iOS Simulator only when chosen, because that alone costs a multi-gigabyte runtime download; signing, archive/export, and artifact delivery are separate later milestones.
@@ -1036,9 +1036,10 @@ The following decisions should be treated as settled until this document is deli
     read-only at the fixed path the overlay's backing file names, and a template is never
     deleted while a clone reads through it. The template also carries the source machine's
     guest access key (owner-only), its pinned host key and its guest username, so a clone
-    needs no console: buildbridge pins the identity it already knows, installs the clone's own
-    key through the template's and retires the template's, and the journey begins at the
-    project step. Discarding a clone's container and disk is its reset: the next start clones
+    needs no console: buildbridge pins the identity it already knows, removes the signing
+    keychain and profiles the source machine left on the disk (only while the clone has no
+    signing of its own recorded), installs the clone's own key through the template's and
+    retires the template's, and the journey begins at the project step. Discarding a clone's container and disk is its reset: the next start clones
     the template again. Saving is offered once a machine has its identity pinned and its key
     authorized and keeps its disk on this host; the natural moment is after Xcode is activated.
 44. The TypeScript contract is generated, never mirrored by hand. Every serde type in the
