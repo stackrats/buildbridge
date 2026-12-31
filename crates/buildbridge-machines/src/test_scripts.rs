@@ -73,6 +73,30 @@ pub(crate) fn runnable_output(command: &mut Command) -> std::io::Result<Output> 
     retry_executable_busy(|| command.output())
 }
 
+/// The output of a command that has to finish by itself, or `None` once `limit` has passed and it
+/// was stopped. The pipes are read while it runs: Linux gives a user with many pipes open new
+/// ones that hold only two short writes, and a script waiting for a reader would never end.
+pub(crate) fn output_within(command: &mut Command, limit: Duration) -> Option<Output> {
+    let child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || sender.send(child.wait_with_output()));
+    match receiver.recv_timeout(limit) {
+        Ok(output) => Some(output.unwrap()),
+        Err(_) => {
+            // Not reaped yet, or its output would have arrived, so the id is still its own.
+            let _ = Command::new("/bin/kill")
+                .args(["-9", &pid.to_string()])
+                .status();
+            None
+        }
+    }
+}
+
 /// Writes an executable script and returns once the kernel will actually run it.
 pub(crate) fn write_runnable(path: &Path, script: &str) {
     fs::write(path, guarded(script)).unwrap();
@@ -107,6 +131,26 @@ mod tests {
     #[should_panic(expected = "shebang this module knows how to guard")]
     fn an_unknown_interpreter_is_refused_rather_than_left_unguarded() {
         guarded("#!/usr/bin/perl\nexit 0;\n");
+    }
+
+    #[test]
+    fn output_is_read_while_the_command_runs() {
+        // More than any pipe holds by default, so a reader that waited for the end would stall.
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "head -c 300000 /dev/zero; printf done >&2"]);
+        let output = output_within(&mut command, GIVE_UP_AFTER).unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stdout.len(), 300_000);
+        assert_eq!(output.stderr, b"done");
+    }
+
+    #[test]
+    fn a_command_that_does_not_end_is_stopped() {
+        let mut command = Command::new("/bin/sleep");
+        command.arg("60");
+        let started = Instant::now();
+        assert!(output_within(&mut command, Duration::from_millis(100)).is_none());
+        assert!(started.elapsed() < Duration::from_secs(30));
     }
 
     #[test]

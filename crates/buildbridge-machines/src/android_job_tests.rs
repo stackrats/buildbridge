@@ -53,24 +53,11 @@ impl JobFixture {
             "''",
             body,
         );
-        let mut child = Command::new("/bin/sh")
-            .args(["-c", &script])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let started = Instant::now();
-        loop {
-            if child.try_wait().unwrap().is_some() {
-                return child.wait_with_output().unwrap();
-            }
-            if started.elapsed() > Duration::from_secs(10) {
-                let _ = child.kill();
-                let _ = child.wait();
-                panic!("the Android job fixture did not finish");
-            }
-            std::thread::sleep(Duration::from_millis(25));
-        }
+        crate::test_scripts::output_within(
+            Command::new("/bin/sh").args(["-c", &script]),
+            Duration::from_secs(10),
+        )
+        .expect("the Android job fixture did not finish")
     }
 }
 
